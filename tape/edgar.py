@@ -195,6 +195,7 @@ class Edgar:
                     break
         if truncated:
             del body[max_bytes:]
+            del body[len(_trim_partial_utf8(body)):]
             log.warning("%s is larger than %d bytes; using only its first %d", url, max_bytes, max_bytes)
         # The body is already decoded, so drop the headers that describe the wire form.
         headers = [(k, v) for k, v in resp.headers.multi_items()
@@ -348,6 +349,23 @@ def decode_document(resp: httpx.Response) -> str:
         return content.decode("utf-8")
     except UnicodeDecodeError:
         return content.decode("cp1252", errors="replace")
+
+
+def _trim_partial_utf8(data: bytes | bytearray) -> bytes | bytearray:
+    """`data` without a UTF-8 character cut off at its end.
+
+    A capped document can end partway through a multi-byte character, and one invalid sequence makes
+    decode_document read the whole document as Windows-1252. Only the last three bytes are looked at, so
+    a document in another charset loses at most a character or two.
+    """
+    for back in range(1, min(4, len(data)) + 1):
+        byte = data[-back]
+        if byte < 0x80:  # ASCII: nothing is cut off
+            return data
+        if byte >= 0xC0:  # the lead byte of the last character
+            size = 2 if byte < 0xE0 else 3 if byte < 0xF0 else 4
+            return data[:-back] if size > back else data
+    return data
 
 
 def _retry_delay(resp: httpx.Response, attempt: int) -> float:

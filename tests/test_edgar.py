@@ -868,3 +868,30 @@ def test_fetch_scores_the_start_of_an_oversized_exhibit(monkeypatch, caplog):
     assert "Record quarterly revenue." in text
     assert text.count("Appendix table row.") < 100
     assert f"{DOC} is larger than 2000 bytes" in caplog.text
+
+
+@respx.mock
+@pytest.mark.parametrize("cut", [1, 2, 3])
+def test_a_cap_inside_a_utf8_character_keeps_the_document_utf8(cut):
+    # Cutting mid-character must not leave invalid UTF-8 behind, or decode_document would read the whole
+    # document as Windows-1252 and garble every accented name and curly quote in it.
+    head = "<p>Société Générale — “quoted”</p>".encode()
+    tail = "\U0001f4c8".encode()  # four bytes
+    respx.get(DOC).respond(200, content=head + tail + b"<p>more</p>", headers={"content-type": "text/html"})
+    resp = Edgar("ua", per_second=1000).get(DOC, max_bytes=len(head) + cut)
+    assert decode_document(resp) == head.decode()
+
+
+@pytest.mark.parametrize("data, kept", [
+    (b"", b""),
+    (b"abc", b"abc"),
+    ("café".encode(), "café".encode()),
+    ("café".encode()[:-1], b"caf"),
+    ("—".encode()[:2], b""),
+    ("x\U0001f4c8".encode(), "x\U0001f4c8".encode()),
+    (b"CEO\x92s", b"CEO\x92s"),  # Windows-1252 ending in ASCII is untouched
+])
+def test_trim_partial_utf8(data, kept):
+    from tape.edgar import _trim_partial_utf8
+
+    assert _trim_partial_utf8(data) == kept
