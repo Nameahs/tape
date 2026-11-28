@@ -53,6 +53,10 @@ RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 # Phrases on the page EDGAR serves with a 403 when it blocks a client, as opposed to a plain 403
 # for a path that doesn't exist (daily indexes for weekends and holidays).
 BLOCK_MARKERS = ("Request Rate Threshold Exceeded", "Undeclared Automated Tool")
+# The most of a filing document (8-K body or exhibit) we download. Only the first TAPE_MAX_CHARS of
+# text survive build_state_text, so anything past a few MB is never used; some exhibits are converted
+# decks or annual reports with inlined images that run to tens of MB.
+MAX_DOCUMENT_BYTES = 5_000_000
 
 log = logging.getLogger(__name__)
 
@@ -152,11 +156,13 @@ class Edgar:
         self._tickers: dict[str, str] | None = None
         self._tickers_failed_at: float | None = None
 
-    def get(self, url: str) -> httpx.Response:
+    def get(self, url: str, max_bytes: int | None = None) -> httpx.Response:
+        """GET `url` with throttling and retries. With `max_bytes`, a successful body is streamed and cut
+        off after that many bytes (decoded, so after gzip), with a warning naming the URL."""
         for attempt in range(MAX_ATTEMPTS):
             self._throttle.wait()
             try:
-                resp = self._client.get(url)
+                resp = self._client.get(url) if max_bytes is None else self._get_capped(url, max_bytes)
             except httpx.TransportError:
                 # Connection resets and read timeouts are usually a blip; one shouldn't fail a pass.
                 if attempt == MAX_ATTEMPTS - 1:
@@ -174,6 +180,26 @@ class Edgar:
             resp.raise_for_status()
             return resp
         raise AssertionError("unreachable")  # the last attempt always returns or raises
+
+    def _get_capped(self, url: str, max_bytes: int) -> httpx.Response:
+        with self._client.stream("GET", url) as resp:
+            if not resp.is_success:
+                resp.read()  # error pages are small, and the block-page check needs the body
+                return resp
+            body = bytearray()
+            truncated = False
+            for chunk in resp.iter_bytes():
+                body += chunk
+                if len(body) > max_bytes:
+                    truncated = True
+                    break
+        if truncated:
+            del body[max_bytes:]
+            log.warning("%s is larger than %d bytes; using only its first %d", url, max_bytes, max_bytes)
+        # The body is already decoded, so drop the headers that describe the wire form.
+        headers = [(k, v) for k, v in resp.headers.multi_items()
+                   if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")]
+        return httpx.Response(resp.status_code, headers=headers, content=bytes(body), request=resp.request)
 
     # Discovery ---------------------------------------------------------------------------
 
@@ -261,8 +287,9 @@ class Edgar:
 
     def fetch(self, ref: FilingRef, max_chars: int) -> Filing:
         index = parse_index_page(decode_document(self.get(ref.index_url)), ref.index_url)
-        main_html = decode_document(self.get(index.main_url)) if index.main_url else ""
-        exhibit_html = decode_document(self.get(index.exhibit_url)) if index.exhibit_url else None
+        main_html = decode_document(self.get(index.main_url, MAX_DOCUMENT_BYTES)) if index.main_url else ""
+        exhibit_html = (decode_document(self.get(index.exhibit_url, MAX_DOCUMENT_BYTES))
+                        if index.exhibit_url else None)
         text = build_state_text(main_html, exhibit_html, max_chars, index.exhibit_type)
         if not text.strip():
             # Nothing to score: no 8-K or EX-99 document on the index page, or only images. Raise so

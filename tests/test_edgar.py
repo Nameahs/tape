@@ -799,3 +799,72 @@ def test_fetch_decodes_a_windows_1252_filing():
     text = Edgar("ua", per_second=1000).fetch(ref, max_chars=100_000).clean_text
     assert "Ren\u00e9e Dupr\u00e9\u2019s appointment \u2014 effective today." in text
     assert "\ufffd" not in text
+
+
+DOC = f"{FOLDER}/ex991.htm"
+
+
+@respx.mock
+def test_get_with_max_bytes_stops_reading_past_the_cap(caplog):
+    served = []
+
+    def chunks():
+        for i in range(1000):  # 1 MB if read in full
+            served.append(i)
+            yield b"<p>" + b"x" * 1017 + b"</p>\n"
+
+    respx.get(DOC).mock(return_value=httpx.Response(200, content=chunks(), headers={"content-type": "text/html"}))
+    resp = Edgar("ua", per_second=1000).get(DOC, max_bytes=10_000)
+    assert len(resp.content) == 10_000
+    assert resp.content.startswith(b"<p>xxx")
+    assert len(served) < 20  # stopped soon after the cap rather than draining the body
+    assert DOC in caplog.text and "10000" in caplog.text
+
+
+@respx.mock
+def test_get_with_max_bytes_leaves_a_smaller_body_alone(caplog):
+    body = "<p>Café — results</p>".encode()
+    respx.get(DOC).respond(200, content=body, headers={"content-type": "text/html; charset=utf-8"})
+    resp = Edgar("ua", per_second=1000).get(DOC, max_bytes=len(body))
+    assert resp.content == body
+    assert resp.charset_encoding == "utf-8"
+    assert "larger than" not in caplog.text
+
+
+@respx.mock
+def test_get_with_max_bytes_decodes_a_gzipped_body_once():
+    import gzip
+
+    body = b"<p>" + b"quarterly results " * 500 + b"</p>"
+    respx.get(DOC).respond(200, content=gzip.compress(body),
+                           headers={"content-type": "text/html", "content-encoding": "gzip"})
+    resp = Edgar("ua", per_second=1000).get(DOC, max_bytes=1_000_000)
+    assert resp.content == body
+    assert decode_document(resp) == body.decode()
+
+
+@respx.mock
+def test_get_with_max_bytes_still_retries_and_raises(monkeypatch):
+    monkeypatch.setattr("tape.edgar.time.sleep", lambda s: None)
+    route = respx.get(DOC)
+    route.side_effect = [httpx.ReadTimeout("slow"), httpx.Response(503), httpx.Response(200, text="<p>ok</p>")]
+    assert Edgar("ua", per_second=1000).get(DOC, max_bytes=100).text == "<p>ok</p>"
+    route.side_effect = [httpx.Response(404, text="gone")]
+    with pytest.raises(httpx.HTTPStatusError):
+        Edgar("ua", per_second=1000).get(DOC, max_bytes=100)
+    route.side_effect = [httpx.Response(403, text="Request Rate Threshold Exceeded")]
+    with pytest.raises(EdgarBlockedError):
+        Edgar("ua", per_second=1000).get(DOC, max_bytes=100)
+
+
+@respx.mock
+def test_fetch_scores_the_start_of_an_oversized_exhibit(monkeypatch, caplog):
+    monkeypatch.setattr("tape.edgar.MAX_DOCUMENT_BYTES", 2_000)
+    _mock_filing(respx)
+    exhibit = "<html><body><p>Record quarterly revenue.</p>" + "<p>Appendix table row.</p>" * 5000 + "</body></html>"
+    respx.get(DOC).respond(200, text=exhibit)
+    ref = FilingRef("0000000001-26-000101", "0000000001", "Example Corp", "8-K", INDEX)
+    text = Edgar("ua", per_second=1000).fetch(ref, max_chars=100_000).clean_text
+    assert "Record quarterly revenue." in text
+    assert text.count("Appendix table row.") < 100
+    assert f"{DOC} is larger than 2000 bytes" in caplog.text
