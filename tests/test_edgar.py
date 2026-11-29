@@ -9,6 +9,7 @@ import httpx
 import pytest
 import respx
 
+from tape.clean import html_to_text
 from tape.edgar import (
     FEED_SIZE,
     FEED_URL,
@@ -211,6 +212,28 @@ def test_fetch_reads_items_from_the_body_when_the_index_lists_none(items_block):
     filing = Edgar("ua", per_second=1000).fetch(ref, max_chars=5000)
     assert filing.items == ("5.02", "9.01")
 
+
+
+@respx.mock
+def test_fetch_converts_the_body_once_when_reading_its_items(monkeypatch):
+    import tape.clean as clean_module
+    import tape.edgar as edgar_module
+
+    _mock_filing(respx)
+    respx.get(INDEX).respond(200, text=_index_without_items())
+    main_html = (FIX / "main_8k.htm").read_text()
+    converted: list[str] = []
+
+    def counting(html):
+        converted.append(html)
+        return html_to_text(html)
+
+    for module in (clean_module, edgar_module):
+        monkeypatch.setattr(module, "html_to_text", counting)
+    ref = FilingRef("0000000001-26-000101", "0000000001", "Example Corp", "8-K", INDEX)
+    filing = Edgar("ua", per_second=1000).fetch(ref, max_chars=5000)
+    assert filing.items == ("5.02", "9.01")
+    assert converted.count(main_html) == 1
 
 @respx.mock
 def test_fetch_ignores_items_the_exhibit_mentions():

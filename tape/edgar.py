@@ -22,7 +22,7 @@ import feedparser
 import httpx
 from bs4 import BeautifulSoup
 
-from tape.clean import build_state_text, html_to_text, items_in
+from tape.clean import html_to_text, items_in, state_text
 from tape.db import Filing
 from tape.files import write_atomic
 
@@ -302,7 +302,11 @@ class Edgar:
         main_html = decode_document(self.get(index.main_url, MAX_DOCUMENT_BYTES)) if index.main_url else ""
         exhibit_html = (decode_document(self.get(index.exhibit_url, MAX_DOCUMENT_BYTES))
                         if index.exhibit_url else None)
-        text = build_state_text(main_html, exhibit_html, max_chars, index.exhibit_type)
+        # The body is converted once: the state text and, when the index lists no items, the item
+        # headings are both read from it, and a Workiva body can be a few MB of HTML.
+        main_text = html_to_text(main_html)
+        exhibit_text = html_to_text(exhibit_html) if exhibit_html else None
+        text = state_text(main_text, exhibit_text, max_chars, index.exhibit_type)
         if not text.strip():
             # Nothing to score: no 8-K or EX-99 document on the index page, or only images. Raise so
             # the filing isn't stored and a later pass can try again.
@@ -314,20 +318,20 @@ class Edgar:
             form=ref.form,
             accepted_at=index.accepted_at,
             url=ref.index_url,
-            items=tuple(index.items or _body_items(main_html)),
+            items=tuple(index.items or _body_items(main_text)),
             ticker=self.ticker_for(ref.cik),
             clean_text=text,
         )
 
 
-def _body_items(main_html: str) -> list[str]:
+def _body_items(main_text: str) -> list[str]:
     """The items an 8-K body announces in its own headings ("Item 5.02 Departure of ...").
 
     The fallback for an index page with no Items block: without it the filing is stored with no items, so
     Jev loses that hint and the evaluator's item-code rule can never flag it. Only the body is read, not
     the exhibit, where a press release can mention an item in passing.
     """
-    items = items_in(html_to_text(main_html)) if main_html else []
+    items = items_in(main_text)
     if items:
         log.info("index page lists no items; took %s from the 8-K body", ", ".join(items))
     return items
