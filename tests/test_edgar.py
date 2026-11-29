@@ -955,3 +955,35 @@ def test_a_slow_but_steady_document_within_the_deadline_is_read_in_full(monkeypa
 
 
 MAX_BYTES_FOR_TESTS = 1_000_000
+
+
+@respx.mock
+@pytest.mark.parametrize("status", [200, 503])
+def test_an_index_page_or_error_body_that_trickles_in_hits_the_deadline_too(monkeypatch, status):
+    clock = _FakeClock()
+    monkeypatch.setattr("tape.edgar._monotonic", clock)
+    monkeypatch.setattr("tape.edgar.time.sleep", lambda s: None)
+    served: list = []
+    route = respx.get(INDEX)
+    route.side_effect = lambda request: httpx.Response(status, content=_trickle(clock, served))
+    with pytest.raises(httpx.ReadTimeout):
+        Edgar("ua", per_second=1000).get(INDEX)
+    assert route.call_count == MAX_ATTEMPTS
+    assert len(served) <= MAX_ATTEMPTS * 7
+
+
+@respx.mock
+def test_the_feed_is_retried_after_a_trickling_response(monkeypatch):
+    clock = _FakeClock()
+    monkeypatch.setattr("tape.edgar._monotonic", clock)
+    monkeypatch.setattr("tape.edgar.time.sleep", lambda s: None)
+    served: list = []
+    route = respx.get(FEED_URL)
+    route.side_effect = [
+        httpx.Response(200, content=_trickle(clock, served)),
+        httpx.Response(200, text="<feed xmlns='http://www.w3.org/2005/Atom'></feed>"),
+    ]
+    page = Edgar("ua", per_second=1000).latest_8k()
+    assert page.refs == [] and not page.full
+    assert route.call_count == 2
+    assert len(served) <= 7
