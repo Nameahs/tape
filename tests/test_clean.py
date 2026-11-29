@@ -3,7 +3,7 @@ from pathlib import Path
 import bs4.element
 import pytest
 
-from tape.clean import build_state_text, drop_boilerplate, exhibit_label, html_to_text, items_in
+from tape.clean import build_state_text, drop_boilerplate, exhibit_label, html_to_text, items_in, state_text
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -86,6 +86,16 @@ def test_state_text_includes_exhibit_and_respects_budget():
     assert len(short) <= 300
     assert short.startswith("UNITED STATES")
 
+
+
+@pytest.mark.parametrize("max_chars", [100_000, 2000, 300])
+@pytest.mark.parametrize("exhibit_type", [None, "EX-99.2"])
+def test_state_text_from_converted_text_matches_build_state_text(max_chars, exhibit_type):
+    main = (FIX / "main_8k.htm").read_text()
+    ex = (FIX / "ex991.htm").read_text()
+    expected = build_state_text(main, ex, max_chars, exhibit_type)
+    assert state_text(html_to_text(main), html_to_text(ex), max_chars, exhibit_type) == expected
+    assert state_text(html_to_text(main), None, max_chars) == build_state_text(main, None, max_chars)
 
 @pytest.mark.parametrize(("exhibit_type", "label"), [
     (None, "EXHIBIT 99.1 (press release)"),
