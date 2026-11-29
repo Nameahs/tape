@@ -175,8 +175,19 @@ def build_state_text(main_html: str, exhibit_html: str | None, max_chars: int,
     """The 8-K body first (it says what happened), then the exhibit, usually the press release (it
     says how much). `exhibit_type` is the exhibit's document type from the index; None means EX-99.1.
     """
-    main = drop_boilerplate(html_to_text(main_html))
-    exhibit = drop_boilerplate(html_to_text(exhibit_html)) if exhibit_html else ""
+    exhibit_text = html_to_text(exhibit_html) if exhibit_html else None
+    return state_text(html_to_text(main_html), exhibit_text, max_chars, exhibit_type)
+
+
+def state_text(main_text: str, exhibit_text: str | None, max_chars: int,
+               exhibit_type: str | None = None) -> str:
+    """`build_state_text` for documents already converted with `html_to_text`.
+
+    For callers that need the body's text for something else too (its item headings), so a
+    multi-MB body isn't parsed twice.
+    """
+    main = drop_boilerplate(main_text)
+    exhibit = drop_boilerplate(exhibit_text) if exhibit_text else ""
     if exhibit:  # a label with nothing under it would make an empty filing look non-empty
         exhibit = exhibit_label(exhibit_type) + "\n" + exhibit
     # An empty body is left out rather than joined, or an exhibit-only filing would open with a blank line.
