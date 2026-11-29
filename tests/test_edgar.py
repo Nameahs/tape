@@ -895,3 +895,63 @@ def test_trim_partial_utf8(data, kept):
     from tape.edgar import _trim_partial_utf8
 
     assert _trim_partial_utf8(data) == kept
+
+
+class _FakeClock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _trickle(clock: _FakeClock, served: list, seconds_per_chunk: float = 10.0, n: int = 1000):
+    for i in range(n):
+        clock.now += seconds_per_chunk
+        served.append(i)
+        yield b"<p>slow</p>"
+
+
+@respx.mock
+def test_a_document_that_trickles_in_is_abandoned_at_the_deadline_and_retried(monkeypatch, caplog):
+    from tape.edgar import REQUEST_DEADLINE
+
+    clock = _FakeClock()
+    monkeypatch.setattr("tape.edgar._monotonic", clock)
+    monkeypatch.setattr("tape.edgar.time.sleep", lambda s: None)
+    served: list = []
+    respx.get(DOC).side_effect = [
+        httpx.Response(200, content=_trickle(clock, served), headers={"content-type": "text/html"}),
+        httpx.Response(200, text="<p>ok</p>"),
+    ]
+    resp = Edgar("ua", per_second=1000).get(DOC, max_bytes=MAX_BYTES_FOR_TESTS)
+    assert resp.text == "<p>ok</p>"
+    assert len(served) <= REQUEST_DEADLINE / 10 + 1  # gave up at the deadline, not after the whole body
+    assert "retrying" in caplog.text and DOC in caplog.text
+
+
+@respx.mock
+def test_a_document_that_always_trickles_fails_as_an_outage(monkeypatch):
+    clock = _FakeClock()
+    monkeypatch.setattr("tape.edgar._monotonic", clock)
+    monkeypatch.setattr("tape.edgar.time.sleep", lambda s: None)
+    served: list = []
+    route = respx.get(DOC)
+    route.side_effect = lambda request: httpx.Response(200, content=_trickle(clock, served))
+    with pytest.raises(httpx.ReadTimeout, match="longer than 60s") as exc:
+        Edgar("ua", per_second=1000).get(DOC, max_bytes=MAX_BYTES_FOR_TESTS)
+    assert is_outage(exc.value)
+    assert route.call_count == MAX_ATTEMPTS
+
+
+@respx.mock
+def test_a_slow_but_steady_document_within_the_deadline_is_read_in_full(monkeypatch):
+    clock = _FakeClock()
+    monkeypatch.setattr("tape.edgar._monotonic", clock)
+    served: list = []
+    respx.get(DOC).mock(return_value=httpx.Response(200, content=_trickle(clock, served, 1.0, n=50)))
+    resp = Edgar("ua", per_second=1000).get(DOC, max_bytes=MAX_BYTES_FOR_TESTS)
+    assert resp.content == b"<p>slow</p>" * 50
+
+
+MAX_BYTES_FOR_TESTS = 1_000_000

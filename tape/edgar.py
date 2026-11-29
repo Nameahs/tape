@@ -57,8 +57,14 @@ BLOCK_MARKERS = ("Request Rate Threshold Exceeded", "Undeclared Automated Tool")
 # text survive build_state_text, so anything past a few MB is never used; some exhibits are converted
 # decks or annual reports with inlined images that run to tens of MB.
 MAX_DOCUMENT_BYTES = 5_000_000
+# The longest one EDGAR request may take from sending it to its last byte. httpx's timeout is per read, so
+# a body that trickles in a few bytes at a time never trips it, and the pass would hold the run lock for as
+# long as the trickle lasts. Past the deadline the request fails as a read timeout, which Edgar.get retries
+# and is_outage counts as EDGAR's fault.
+REQUEST_DEADLINE = 60.0
 
 log = logging.getLogger(__name__)
+_monotonic = time.monotonic  # the request deadline's clock; tests replace it rather than time.monotonic
 
 _TITLE = re.compile(r"^(?P<form>\S+) - (?P<company>.+?) \((?P<cik>\d{10})\)")
 _ACC = re.compile(r"(\d{10}-\d{2}-\d{6})")
@@ -182,6 +188,7 @@ class Edgar:
         raise AssertionError("unreachable")  # the last attempt always returns or raises
 
     def _get_capped(self, url: str, max_bytes: int) -> httpx.Response:
+        deadline = _monotonic() + REQUEST_DEADLINE
         with self._client.stream("GET", url) as resp:
             if not resp.is_success:
                 resp.read()  # error pages are small, and the block-page check needs the body
@@ -189,6 +196,9 @@ class Edgar:
             body = bytearray()
             truncated = False
             for chunk in resp.iter_bytes():
+                if _monotonic() > deadline:
+                    raise httpx.ReadTimeout(f"{url} took longer than {REQUEST_DEADLINE:.0f}s to download",
+                                            request=resp.request)
                 body += chunk
                 if len(body) > max_bytes:
                     truncated = True
