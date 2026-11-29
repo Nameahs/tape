@@ -304,8 +304,10 @@ def test_migration_leaves_existing_routes_unreported(tmp_path):
         acc = _routed(conn, 1, "2026-11-12T15:00:00-05:00")
         conn.commit()
     with closing(sqlite3.connect(path)) as old:
-        # What a store at version 11 looked like: briefs without digested_at.
-        old.executescript("ALTER TABLE briefs DROP COLUMN digested_at; PRAGMA user_version = 11;")
+        # What a store at version 11 looked like: briefs without digested_at, and no later migrations.
+        old.executescript(
+            "DROP INDEX idx_runs_started_jd; ALTER TABLE briefs DROP COLUMN digested_at; PRAGMA user_version = 11;"
+        )
     with closing(db.connect(path)) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS)
         assert [r["accession_no"] for r in db.digest_since(conn, "2026-11-10T00:00:00+00:00")] == [acc]
@@ -431,6 +433,23 @@ def test_scored_at_index_is_added_to_an_existing_database(tmp_path):
         names = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
         assert "idx_scores_scored_jd" in names
         assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS)
+
+
+def test_started_at_index_is_added_to_an_existing_database(tmp_path):
+    path = tmp_path / "v12.db"
+    old = sqlite3.connect(path)
+    old.executescript(db.SCHEMA)
+    for script in db.MIGRATIONS[:12]:
+        old.executescript(script)
+    old.execute("INSERT INTO runs (kind, started_at) VALUES ('pass', '2026-10-16T14:00:00Z')")
+    old.execute("PRAGMA user_version = 12")
+    old.commit()
+    old.close()
+
+    with closing(db.connect(path)) as conn:
+        names = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
+        assert "idx_runs_started_jd" in names
+        assert conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0] == 1
 
 
 def test_score_confidence_round_trips(conn):
