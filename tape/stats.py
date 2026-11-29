@@ -20,6 +20,8 @@ FROM scores
 WHERE julianday(scored_at) >= julianday(?) AND julianday(scored_at) < julianday(?)
 """
 
+# The runs queries below must keep the exact julianday(started_at) expression so SQLite can use
+# idx_runs_started_jd; tests check the plans.
 RUNS_SQL = """
 SELECT COUNT(*) AS n, COALESCE(SUM(blocked), 0) AS blocked, COALESCE(SUM(feed_gap), 0) AS feed_gaps,
     COALESCE(SUM(missing_days), 0) AS missing_days, COALESCE(SUM(outage), 0) AS outages,
@@ -44,6 +46,8 @@ UNFINISHED_GRACE = timedelta(hours=1)
 
 # Most recent scheduled pass, inside the window or not: a schedule that stopped firing shows up as a stale
 # time here even while older runs still fill the window. Backfills are run by hand, so they don't count.
+# SQLite walks idx_runs_started_jd newest first and stops at the first pass, so the occasional backfill row
+# costs one extra step rather than a sort of the whole table.
 LAST_PASS_SQL = """
 SELECT started_at FROM runs WHERE kind = 'pass' ORDER BY julianday(started_at) DESC LIMIT 1
 """

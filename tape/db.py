@@ -166,6 +166,12 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE briefs ADD COLUMN digested_at TEXT;
     """,
+    # 13: the same julianday index as 5 and 6, for runs. `tape stats` and the dashboard filter and sort runs on
+    # julianday(started_at), so idx_runs_started (on the bare column) went unused and every call read the
+    # whole table, which gains a row per scheduled pass and is never pruned.
+    """
+    CREATE INDEX idx_runs_started_jd ON runs(julianday(started_at));
+    """,
 ]
 
 # Failed scoring attempts before a filing is left out of unscored(). Few enough that a filing Jev always

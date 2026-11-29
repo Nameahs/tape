@@ -3,7 +3,7 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 
 from tape import db
-from tape.stats import SPEND_SQL, collect, format_stats
+from tape.stats import LAST_ERROR_SQL, LAST_PASS_SQL, RUNS_SQL, SPEND_SQL, collect, format_stats
 from tests.conftest import make_filing, make_score
 
 TODAY = date(2026, 10, 16)
@@ -21,7 +21,7 @@ def _add(conn, n, accepted_at, *, score=None, route=None, cost=None, scored_at="
 
 
 def test_buckets_by_eastern_day_and_counts_routes(conn):
-    _add(conn, 1, "2026-10-16T09:30:00-04:00", score=4.5, route="now", cost=0.01)
+    _add(conn, 1, "2026-10-16T10:30:00-04:00", score=4.5, route="now", cost=0.01)
     _add(conn, 2, "2026-10-16T10:00:00-04:00", score=2.0, route="log", cost=0.02)
     _add(conn, 3, "2026-10-16T11:00:00-04:00")  # ingested, not scored yet
     # 01:30 UTC on the 16th is still the evening of the 15th in New York.
@@ -58,7 +58,7 @@ def test_spend_follows_scored_at_not_filing_day(conn):
 
 
 def test_scores_without_a_cost_are_counted_not_summed(conn):
-    _add(conn, 1, "2026-10-16T09:30:00-04:00", score=4.5, cost=0.01)
+    _add(conn, 1, "2026-10-16T10:30:00-04:00", score=4.5, cost=0.01)
     _add(conn, 2, "2026-10-16T10:00:00-04:00", score=2.0, cost=None)
     _add(conn, 3, "2026-10-16T10:30:00-04:00", score=2.0, cost=None)
 
@@ -75,7 +75,7 @@ def test_rejects_non_positive_window(conn):
 
 
 def test_format_stats(conn):
-    _add(conn, 1, "2026-10-16T09:30:00-04:00", score=4.5, route="now", cost=0.01)
+    _add(conn, 1, "2026-10-16T10:30:00-04:00", score=4.5, route="now", cost=0.01)
 
     out = format_stats(collect(conn, days=2, today=TODAY))
 
@@ -90,7 +90,7 @@ def test_format_stats(conn):
 
 def test_format_stats_totals_each_route_across_days(conn):
     _add(conn, 1, "2026-10-15T09:30:00-04:00", score=4.5, route="now", cost=0.01)
-    _add(conn, 2, "2026-10-16T09:30:00-04:00", score=4.6, route="now", cost=0.01)
+    _add(conn, 2, "2026-10-16T10:30:00-04:00", score=4.6, route="now", cost=0.01)
     _add(conn, 3, "2026-10-16T10:00:00-04:00", score=3.5, route="digest", cost=0.01)
     _add(conn, 4, "2026-10-16T11:00:00-04:00", score=1.0, route="log", cost=0.01)
     _add(conn, 5, "2026-10-16T12:00:00-04:00")  # unscored: counted as a filing, no route
@@ -108,7 +108,7 @@ def test_format_stats_totals_each_route_across_days(conn):
 
 def test_counts_filings_scoring_gave_up_on(conn):
     _add(conn, 1, "2026-09-01T09:30:00-04:00")  # outside the window: still counted, it needs a look
-    _add(conn, 2, "2026-10-16T09:30:00-04:00")
+    _add(conn, 2, "2026-10-16T10:30:00-04:00")
     stuck = make_filing(1).accession_no
     for _ in range(db.MAX_SCORE_ATTEMPTS):
         db.record_score_failure(conn, stuck, "RuntimeError: boom")
@@ -174,6 +174,33 @@ def test_spend_query_seeks_on_the_scored_at_index(conn):
     assert "USING INDEX idx_scores_scored_jd" in plan
 
 
+def _plan(conn, sql, params=()):
+    return " ".join(r["detail"] for r in conn.execute("EXPLAIN QUERY PLAN " + sql, params))
+
+
+@pytest.mark.parametrize("sql", [RUNS_SQL, LAST_ERROR_SQL], ids=["runs", "last_error"])
+def test_run_window_queries_seek_on_the_started_at_index(conn, sql):
+    window = ("2026-10-01T00:00:00+00:00", "2026-10-08T00:00:00+00:00")
+    params = ("2026-10-08T00:00:00+00:00", *window) if sql is RUNS_SQL else window
+    plan = _plan(conn, sql, params)
+    assert "SEARCH runs USING INDEX idx_runs_started_jd" in plan
+    assert "TEMP B-TREE" not in plan
+
+
+def test_last_pass_query_walks_the_started_at_index_instead_of_sorting(conn):
+    plan = _plan(conn, LAST_PASS_SQL)
+    assert "USING INDEX idx_runs_started_jd" in plan
+    assert "TEMP B-TREE" not in plan
+
+
+def test_last_pass_skips_a_newer_backfill(conn):
+    db.finish_run(conn, db.start_run(conn, "pass", started_at="2026-10-16T14:00:00Z"))
+    db.finish_run(conn, db.start_run(conn, "backfill", started_at="2026-10-16T15:00:00Z"))
+    # A later instant whose text sorts first: the index orders by instant, not text.
+    db.finish_run(conn, db.start_run(conn, "pass", started_at="2026-10-16T10:30:00-04:00"))
+    assert conn.execute(LAST_PASS_SQL).fetchone()["started_at"] == "2026-10-16T10:30:00-04:00"
+
+
 def test_counts_runs_that_found_a_feed_gap(conn):
     for started_at, gap in [("2026-10-16T14:00:00Z", True), ("2026-10-16T14:05:00Z", False)]:
         db.finish_run(conn, db.start_run(conn, "pass", started_at=started_at), feed_gap=gap)
@@ -211,7 +238,7 @@ def _routed(conn, n, accepted_at, route="digest", digested_at=None):
 
 
 def test_no_undigested_line_when_every_routed_filing_was_reported(conn):
-    _routed(conn, 1, "2026-10-16T09:30:00-04:00", digested_at="2026-10-16T22:00:00Z")
+    _routed(conn, 1, "2026-10-16T10:30:00-04:00", digested_at="2026-10-16T22:00:00Z")
     _add(conn, 2, "2026-10-16T10:00:00-04:00", score=2.0, route="log")  # log routes are never digested
 
     s = collect(conn, days=1, today=TODAY, digest_window_hours=120, now=NOW)
@@ -221,7 +248,7 @@ def test_no_undigested_line_when_every_routed_filing_was_reported(conn):
 
 
 def test_counts_undigested_filings_inside_the_digest_window(conn):
-    _routed(conn, 1, "2026-10-16T09:30:00-04:00", route="now")
+    _routed(conn, 1, "2026-10-16T10:30:00-04:00", route="now")
     _routed(conn, 2, "2026-10-12T09:30:00-04:00")  # 4 days back: still inside 120h
 
     s = collect(conn, days=1, today=TODAY, digest_window_hours=120, now=NOW)
@@ -231,7 +258,7 @@ def test_counts_undigested_filings_inside_the_digest_window(conn):
 
 
 def test_reports_undigested_filings_past_the_digest_window(conn):
-    _routed(conn, 1, "2026-10-16T09:30:00-04:00")
+    _routed(conn, 1, "2026-10-16T10:30:00-04:00")
     _routed(conn, 2, "2026-10-09T09:30:00-04:00")  # a week back: the digest will never list it
     _routed(conn, 3, "2026-10-01T09:30:00-04:00", route="now")
     _routed(conn, 4, "2026-10-01T10:00:00-04:00", digested_at="2026-10-01T22:00:00Z")
