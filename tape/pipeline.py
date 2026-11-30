@@ -9,6 +9,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
+from time import monotonic
 from typing import NamedTuple
 
 import httpx
@@ -43,6 +44,14 @@ INDEX_LAG_DAYS = 4
 # has already waited out Edgar.get's backoff, so going on would only stretch the pass past the next one.
 # More than one so that a single filing EDGAR always answers with a 5xx can't hold back the filings behind it.
 FETCH_OUTAGE_STOP_AFTER = 3
+# The most time one ingest call may spend on fetches that failed as outages before it stops, counted across
+# the whole call rather than in a row. A filing whose request trickles up to the deadline costs about two
+# minutes even with its single retry, and a few of them, interleaved with filings that fetch, would
+# otherwise stretch a pass well past the 5-minute schedule and make the next ones skip on the run lock.
+# A slow EDGAR that still serves most filings never comes near this; healthy fetches don't count.
+FETCH_OUTAGE_BUDGET = 180.0
+
+_monotonic = monotonic  # the outage budget's clock; tests replace it
 
 
 @dataclass
@@ -110,8 +119,8 @@ def ingest(conn: sqlite3.Connection, edgar: Edgar, refs: Iterable[FilingRef], se
            stats: PassStats) -> Exception | None:
     """Fetch and store the new filings in `refs`.
 
-    Returns the error that cut the pass short, if EDGAR blocked us or looks to be down; the filings
-    not yet fetched are left for a later pass.
+    Returns the error that cut the pass short, if EDGAR blocked us, looks to be down, or has used up
+    FETCH_OUTAGE_BUDGET on failures; the filings not yet fetched are left for a later pass.
     """
     refs = list(refs)
     stats.discovered += len(refs)
@@ -120,9 +129,11 @@ def ingest(conn: sqlite3.Connection, edgar: Edgar, refs: Iterable[FilingRef], se
     # them for hours, and refetching every pass only spends fair-access budget and floods the log.
     skip = db.known_accessions(conn, accessions) | {r["accession_no"] for r in db.fetch_given_up(conn, accessions)}
     outages_in_a_row = 0
+    outage_seconds = 0.0
     for ref in refs:
         if ref.accession_no in skip:
             continue
+        started = _monotonic()
         try:
             filing = edgar.fetch(ref, settings.max_chars)
         except EdgarBlockedError as e:
@@ -141,8 +152,13 @@ def ingest(conn: sqlite3.Connection, edgar: Edgar, refs: Iterable[FilingRef], se
                 stats.outage = True
                 outages_in_a_row += 1
                 log.warning("EDGAR failed to serve %s; leaving it for a later pass: %s", ref.accession_no, e)
+                outage_seconds += _monotonic() - started
                 if outages_in_a_row >= FETCH_OUTAGE_STOP_AFTER:
                     log.warning("EDGAR looks to be down; leaving the remaining filings for a later pass")
+                    return e
+                if outage_seconds >= FETCH_OUTAGE_BUDGET:
+                    log.warning("spent %.0fs on EDGAR failures this pass; leaving the remaining filings for "
+                                "a later pass", outage_seconds)
                     return e
                 continue
             outages_in_a_row = 0

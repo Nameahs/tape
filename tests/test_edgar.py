@@ -11,6 +11,7 @@ import respx
 
 from tape.clean import html_to_text
 from tape.edgar import (
+    DEADLINE_ATTEMPTS,
     FEED_SIZE,
     FEED_URL,
     MAX_ATTEMPTS,
@@ -964,6 +965,49 @@ def test_a_document_that_always_trickles_fails_as_an_outage(monkeypatch):
     with pytest.raises(httpx.ReadTimeout, match="longer than 60s") as exc:
         Edgar("ua", per_second=1000).get(DOC, max_bytes=MAX_BYTES_FOR_TESTS)
     assert is_outage(exc.value)
+    assert route.call_count == DEADLINE_ATTEMPTS
+
+
+@respx.mock
+def test_a_url_that_always_trickles_gives_up_within_two_deadlines(monkeypatch):
+    from tape.edgar import REQUEST_DEADLINE
+
+    clock = _FakeClock()
+    monkeypatch.setattr("tape.edgar._monotonic", clock)
+    slept: list[float] = []
+    monkeypatch.setattr("tape.edgar.time.sleep", slept.append)
+    start = clock.now
+    respx.get(DOC).side_effect = lambda request: httpx.Response(200, content=_trickle(clock, []))
+    with pytest.raises(httpx.ReadTimeout):
+        Edgar("ua", per_second=1000).get(DOC, max_bytes=MAX_BYTES_FOR_TESTS)
+    # Each attempt overruns the deadline by at most one chunk (10 s here), plus one 1 s backoff between them.
+    assert clock.now - start <= DEADLINE_ATTEMPTS * (REQUEST_DEADLINE + 10)
+    assert sum(slept) < 2
+
+
+@respx.mock
+def test_a_deadline_after_a_connection_reset_still_gets_its_retry(monkeypatch):
+    clock = _FakeClock()
+    monkeypatch.setattr("tape.edgar._monotonic", clock)
+    monkeypatch.setattr("tape.edgar.time.sleep", lambda s: None)
+    route = respx.get(DOC)
+    route.side_effect = [
+        httpx.ConnectError("reset"),
+        httpx.Response(200, content=_trickle(clock, [])),
+        httpx.Response(200, text="<p>ok</p>"),
+    ]
+    resp = Edgar("ua", per_second=1000).get(DOC, max_bytes=MAX_BYTES_FOR_TESTS)
+    assert resp.text == "<p>ok</p>"
+    assert route.call_count == 3
+
+
+@respx.mock
+def test_ordinary_read_timeouts_keep_the_full_retry_budget(monkeypatch):
+    monkeypatch.setattr("tape.edgar.time.sleep", lambda s: None)
+    route = respx.get(DOC)
+    route.side_effect = httpx.ReadTimeout("slow")
+    with pytest.raises(httpx.ReadTimeout):
+        Edgar("ua", per_second=1000).get(DOC)
     assert route.call_count == MAX_ATTEMPTS
 
 
@@ -991,8 +1035,8 @@ def test_an_index_page_or_error_body_that_trickles_in_hits_the_deadline_too(monk
     route.side_effect = lambda request: httpx.Response(status, content=_trickle(clock, served))
     with pytest.raises(httpx.ReadTimeout):
         Edgar("ua", per_second=1000).get(INDEX)
-    assert route.call_count == MAX_ATTEMPTS
-    assert len(served) <= MAX_ATTEMPTS * 7
+    assert route.call_count == DEADLINE_ATTEMPTS
+    assert len(served) <= DEADLINE_ATTEMPTS * 7
 
 
 @respx.mock
