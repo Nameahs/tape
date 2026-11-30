@@ -418,6 +418,49 @@ def test_a_filing_that_always_times_out_among_good_ones_is_given_up(conn, monkey
     assert edgar.fetched == []
 
 
+def test_a_pass_with_one_slow_filing_among_good_ones_is_not_an_outage(conn, monkeypatch):
+    clock = _fake_clock(monkeypatch)
+    refs = _refs(3)
+    edgar = _SlowEdgar(clock, {refs[1].accession_no})
+
+    with pipeline.recorded(conn, "pass") as stats:
+        assert pipeline.ingest(conn, edgar, refs, Settings(), stats) is None
+
+    assert (stats.fetched, stats.fetch_errors, stats.outage) == (2, 1, False)
+    assert not stats.summary().endswith(" outage")
+    assert conn.execute("SELECT outage FROM runs").fetchone()[0] == 0
+
+
+def test_a_slow_filing_after_the_last_good_one_is_not_an_outage_either(conn, monkeypatch):
+    clock = _fake_clock(monkeypatch)
+    refs = _refs(2)
+    stats = PassStats()
+
+    assert pipeline.ingest(conn, _SlowEdgar(clock, {refs[1].accession_no}), refs, Settings(), stats) is None
+    assert stats.outage is False
+
+
+def test_a_pass_where_every_fetch_times_out_is_an_outage(conn, monkeypatch):
+    clock = _fake_clock(monkeypatch)
+    refs = _refs(2)
+    edgar = _SlowEdgar(clock, {r.accession_no for r in refs}, seconds=10.0)
+
+    with pipeline.recorded(conn, "pass") as stats:
+        assert pipeline.ingest(conn, edgar, refs, Settings(), stats) is None
+
+    assert stats.outage and stats.summary().endswith(" outage")
+    assert conn.execute("SELECT outage FROM runs").fetchone()[0] == 1
+
+
+def test_a_pass_cut_short_by_an_outage_after_good_fetches_is_an_outage(conn):
+    refs = _refs(4)
+    edgar = _SlowEdgar([0.0], {r.accession_no for r in refs[1:]}, seconds=1.0)
+    stats = PassStats()
+
+    assert isinstance(pipeline.ingest(conn, edgar, refs, Settings(), stats), httpx.ReadTimeout)
+    assert stats.outage
+
+
 def test_outage_failures_count_nothing_when_no_filing_fetches(conn, monkeypatch):
     clock = _fake_clock(monkeypatch)
     refs = _refs(2)

@@ -71,7 +71,8 @@ class PassStats:
     feed_gap: bool = False
     # Weekdays a backfill found no daily index for: a market holiday, or filings it could not read.
     missing_days: int = 0
-    # EDGAR failed to serve some filings for reasons of its own, so they were left for a later pass.
+    # EDGAR failed to serve some filings and never showed it was up for the others (see _flag_outage),
+    # so they were left for a later pass.
     outage: bool = False
 
     def summary(self) -> str:
@@ -151,23 +152,25 @@ def ingest(conn: sqlite3.Connection, edgar: Edgar, refs: Iterable[FilingRef], se
             stats.blocked = True
             log.warning("EDGAR is blocking requests; leaving the remaining filings for the next pass",
                         exc_info=True)
+            _flag_outage(stats, unconfirmed)
             return e
         except Exception as e:
             stats.fetch_errors += 1
             if is_edgar_outage(e):
                 # Possibly not this filing's fault, so it only counts towards fetch_given_up once another
                 # filing fetches (see unconfirmed): a long enough outage would drop every filing on the feed.
-                stats.outage = True
                 outages_in_a_row += 1
                 log.warning("EDGAR failed to serve %s; leaving it for a later pass: %s", ref.accession_no, e)
                 outage_seconds += _monotonic() - started
                 unconfirmed.append((ref.accession_no, e))
                 if outages_in_a_row >= FETCH_OUTAGE_STOP_AFTER:
                     log.warning("EDGAR looks to be down; leaving the remaining filings for a later pass")
+                    _flag_outage(stats, unconfirmed)
                     return e
                 if outage_budget is not None and outage_seconds >= outage_budget:
                     log.warning("spent %.0fs on EDGAR failures this pass; leaving the remaining filings for "
                                 "a later pass", outage_seconds)
+                    _flag_outage(stats, unconfirmed)
                     return e
                 continue
             outages_in_a_row = 0
@@ -191,7 +194,20 @@ def ingest(conn: sqlite3.Connection, edgar: Edgar, refs: Iterable[FilingRef], se
         # The pass ran to the end with EDGAR serving filings, so failures after the last good fetch were
         # not the start of an outage either. A pass cut short above leaves them uncounted, as #135 needs.
         _charge_unconfirmed(conn, unconfirmed)
+    _flag_outage(stats, unconfirmed)
     return None
+
+
+def _flag_outage(stats: PassStats, unconfirmed: list[tuple[str, Exception]]) -> None:
+    """Mark the pass as an EDGAR outage if any outage failure is still held when ingest returns.
+
+    Held failures that were charged to their filings were the filings' own problems (EDGAR served others
+    in the same call), so they leave `stats.outage` alone: one slow exhibit on the feed would otherwise
+    mark every pass that lists it as an outage. Never cleared here, since backfill shares stats across
+    several ingest calls.
+    """
+    if unconfirmed:
+        stats.outage = True
 
 
 def _charge_unconfirmed(conn: sqlite3.Connection, unconfirmed: list[tuple[str, Exception]]) -> None:
