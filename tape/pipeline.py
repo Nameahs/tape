@@ -49,6 +49,7 @@ FETCH_OUTAGE_STOP_AFTER = 3
 # minutes even with its single retry, and a few of them, interleaved with filings that fetch, would
 # otherwise stretch a pass well past the 5-minute schedule and make the next ones skip on the run lock.
 # A slow EDGAR that still serves most filings never comes near this; healthy fetches don't count.
+# Only scheduled passes use it: backfill() passes no budget to ingest().
 FETCH_OUTAGE_BUDGET = 180.0
 
 _monotonic = monotonic  # the outage budget's clock; tests replace it
@@ -116,11 +117,12 @@ def recorded(conn: sqlite3.Connection, kind: str) -> Iterator[PassStats]:
 
 
 def ingest(conn: sqlite3.Connection, edgar: Edgar, refs: Iterable[FilingRef], settings: Settings,
-           stats: PassStats) -> Exception | None:
+           stats: PassStats, outage_budget: float | None = FETCH_OUTAGE_BUDGET) -> Exception | None:
     """Fetch and store the new filings in `refs`.
 
     Returns the error that cut the pass short, if EDGAR blocked us, looks to be down, or has used up
-    FETCH_OUTAGE_BUDGET on failures; the filings not yet fetched are left for a later pass.
+    `outage_budget` seconds on failures (None for no limit); the filings not yet fetched are left for a
+    later pass.
     """
     refs = list(refs)
     stats.discovered += len(refs)
@@ -163,7 +165,7 @@ def ingest(conn: sqlite3.Connection, edgar: Edgar, refs: Iterable[FilingRef], se
                 if outages_in_a_row >= FETCH_OUTAGE_STOP_AFTER:
                     log.warning("EDGAR looks to be down; leaving the remaining filings for a later pass")
                     return e
-                if outage_seconds >= FETCH_OUTAGE_BUDGET:
+                if outage_budget is not None and outage_seconds >= outage_budget:
                     log.warning("spent %.0fs on EDGAR failures this pass; leaving the remaining filings for "
                                 "a later pass", outage_seconds)
                     return e
@@ -338,7 +340,10 @@ def backfill(conn: sqlite3.Connection, edgar: Edgar, jev: SystemOneClient, setti
                 # holiday's warning is cheap; a real hole in the backfill would otherwise pass unnoticed.
                 stats.missing_days += 1
                 log.warning("no daily index for %s; its filings were not read unless it was a market holiday", day)
-            stopped = ingest(conn, edgar, refs or [], settings, stats)
+            # No outage budget: it keeps a scheduled pass inside its 5-minute interval, and a once-a-day
+            # backfill has no such limit. Stopping on a day's few slow documents would leave every later
+            # day unread; FETCH_OUTAGE_STOP_AFTER still ends the backfill when EDGAR is really down.
+            stopped = ingest(conn, edgar, refs or [], settings, stats, outage_budget=None)
             # Score as we go so a long backfill can be interrupted without losing work.
             score_and_route(conn, jev, settings, stats)
             log.info("%s %s", day, stats.summary())
