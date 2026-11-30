@@ -390,8 +390,54 @@ def test_ingest_stops_once_outage_failures_use_up_the_pass_budget(conn, monkeypa
     assert edgar.fetched == [r.accession_no for r in refs[:3]]  # 2 x 121 s is past the budget
     assert (stats.fetched, stats.fetch_errors, stats.outage) == (1, 2, True)
     assert clock[0] - 1000.0 < 300  # the pass stays inside the 5-minute schedule
-    assert conn.execute("SELECT COUNT(*) FROM fetch_failures").fetchone()[0] == 0
+    # refs[1] fetched after refs[0] failed, so refs[0] counts; refs[2] ended the pass and does not.
+    assert [r["accession_no"] for r in conn.execute("SELECT accession_no FROM fetch_failures")] == [
+        refs[0].accession_no]
     assert "leaving the remaining filings" in caplog.text
+
+
+def test_a_filing_that_always_times_out_among_good_ones_is_given_up(conn, monkeypatch, caplog):
+    clock = _fake_clock(monkeypatch)
+    good, slow = _refs(2)
+    stats = PassStats()
+
+    for i in range(db.MAX_FETCH_ATTEMPTS):
+        # A fresh good filing each pass, as on the feed; the slow one comes first and last.
+        fresh = FilingRef(f"0000000009-26-10000{i}", good.cik, good.company, good.form, good.index_url)
+        edgar = _SlowEdgar(clock, {slow.accession_no})
+        refs = [slow, fresh] if i % 2 == 0 else [fresh, slow]
+        with caplog.at_level("WARNING", logger="tape.pipeline"):
+            assert pipeline.ingest(conn, edgar, refs, Settings(), stats) is None
+        assert slow.accession_no in edgar.fetched
+
+    assert [r["accession_no"] for r in db.fetch_given_up(conn)] == [slow.accession_no]
+    assert "giving up on fetching" in caplog.text
+
+    edgar = _SlowEdgar(clock, {slow.accession_no})
+    pipeline.ingest(conn, edgar, [slow], Settings(), stats)
+    assert edgar.fetched == []
+
+
+def test_outage_failures_count_nothing_when_no_filing_fetches(conn, monkeypatch):
+    clock = _fake_clock(monkeypatch)
+    refs = _refs(2)
+    edgar = _SlowEdgar(clock, {r.accession_no for r in refs}, seconds=10.0)
+
+    for _ in range(db.MAX_FETCH_ATTEMPTS + 1):
+        assert pipeline.ingest(conn, edgar, refs, Settings(), PassStats()) is None
+
+    assert conn.execute("SELECT COUNT(*) FROM fetch_failures").fetchone()[0] == 0
+
+
+def test_failures_ending_a_pass_cut_short_by_an_outage_do_not_count(conn):
+    # EDGAR served the first filing, then went down: the three in a row are the outage, not the filings.
+    refs = _refs(4)
+    edgar = _SlowEdgar([0.0], {r.accession_no for r in refs[1:]}, seconds=1.0)
+
+    stopped = pipeline.ingest(conn, edgar, refs, Settings(), PassStats())
+
+    assert isinstance(stopped, httpx.ReadTimeout)
+    assert conn.execute("SELECT COUNT(*) FROM fetch_failures").fetchone()[0] == 0
 
 
 def test_time_spent_on_filings_that_fetch_does_not_count_towards_the_budget(conn, monkeypatch):
