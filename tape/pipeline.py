@@ -218,6 +218,10 @@ def _charge_unconfirmed(conn: sqlite3.Connection, unconfirmed: list[tuple[str, E
         if attempts >= db.MAX_FETCH_ATTEMPTS:
             log.warning("giving up on fetching %s after %d failed attempts; EDGAR served other filings each time",
                         accession_no, attempts)
+        else:
+            # Correct the "EDGAR failed to serve" line logged when it failed: the problem is this filing's.
+            log.warning("fetch failed for %s (attempt %d of %d), though EDGAR served other filings: %s",
+                        accession_no, attempts, db.MAX_FETCH_ATTEMPTS, e)
     unconfirmed.clear()
 
 

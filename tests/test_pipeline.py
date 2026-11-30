@@ -431,6 +431,20 @@ def test_a_pass_with_one_slow_filing_among_good_ones_is_not_an_outage(conn, monk
     assert conn.execute("SELECT outage FROM runs").fetchone()[0] == 0
 
 
+def test_a_charged_outage_failure_is_logged_as_the_filings_own(conn, monkeypatch, caplog):
+    clock = _fake_clock(monkeypatch)
+    slow, good = _refs(2)
+
+    with caplog.at_level("WARNING", logger="tape.pipeline"):
+        pipeline.ingest(conn, _SlowEdgar(clock, {slow.accession_no}), [slow, good], Settings(), PassStats())
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert messages[0].startswith(f"EDGAR failed to serve {slow.accession_no}")
+    assert messages[-1].startswith(f"fetch failed for {slow.accession_no} (attempt 1 of {db.MAX_FETCH_ATTEMPTS}), "
+                                   "though EDGAR served other filings")
+    assert "took longer than 60s" in messages[-1]
+
+
 def test_a_slow_filing_after_the_last_good_one_is_not_an_outage_either(conn, monkeypatch):
     clock = _fake_clock(monkeypatch)
     refs = _refs(2)
