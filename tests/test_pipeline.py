@@ -356,6 +356,57 @@ def test_ingest_stops_after_three_outage_failures_in_a_row(conn, no_backoff):
     assert routes[2].called and not routes[3].called
 
 
+class _SlowEdgar:
+    """Fetches that take `seconds` on a fake clock and time out for the accessions in `slow`."""
+
+    def __init__(self, clock: list[float], slow: set[str], seconds: float = 121.0, ok_seconds: float = 1.0) -> None:
+        self.clock, self.slow, self.seconds, self.ok_seconds, self.fetched = clock, slow, seconds, ok_seconds, []
+
+    def fetch(self, ref, max_chars):
+        self.fetched.append(ref.accession_no)
+        if ref.accession_no in self.slow:
+            self.clock[0] += self.seconds
+            raise httpx.ReadTimeout(f"{ref.index_url} took longer than 60s to download")
+        self.clock[0] += self.ok_seconds
+        return make_filing(accession_no=ref.accession_no)
+
+
+def _fake_clock(monkeypatch) -> list[float]:
+    clock = [1000.0]
+    monkeypatch.setattr("tape.pipeline._monotonic", lambda: clock[0])
+    return clock
+
+
+def test_ingest_stops_once_outage_failures_use_up_the_pass_budget(conn, monkeypatch, caplog):
+    # Slow filings interleaved with good ones never make three outages in a row, but still add up.
+    clock = _fake_clock(monkeypatch)
+    refs = _refs(6)
+    edgar = _SlowEdgar(clock, {refs[0].accession_no, refs[2].accession_no, refs[4].accession_no})
+    stats = PassStats()
+
+    stopped = pipeline.ingest(conn, edgar, refs, Settings(), stats)
+
+    assert isinstance(stopped, httpx.ReadTimeout)
+    assert edgar.fetched == [r.accession_no for r in refs[:3]]  # 2 x 121 s is past the budget
+    assert (stats.fetched, stats.fetch_errors, stats.outage) == (1, 2, True)
+    assert clock[0] - 1000.0 < 300  # the pass stays inside the 5-minute schedule
+    assert conn.execute("SELECT COUNT(*) FROM fetch_failures").fetchone()[0] == 0
+    assert "leaving the remaining filings" in caplog.text
+
+
+def test_time_spent_on_filings_that_fetch_does_not_count_towards_the_budget(conn, monkeypatch):
+    clock = _fake_clock(monkeypatch)
+    refs = _refs(5)
+    # A slow but working EDGAR: 100 s per good filing, and one failure just inside the budget.
+    edgar = _SlowEdgar(clock, {refs[1].accession_no}, seconds=pipeline.FETCH_OUTAGE_BUDGET - 1, ok_seconds=100.0)
+    stats = PassStats()
+
+    stopped = pipeline.ingest(conn, edgar, refs, Settings(), stats)
+
+    assert stopped is None
+    assert (stats.fetched, stats.fetch_errors) == (4, 1)
+
+
 @respx.mock
 def test_a_maintenance_page_served_with_200_does_not_count_against_filings(conn, caplog):
     respx.get(FEED_URL).respond(200, text=(FIX / "feed.atom").read_text())
