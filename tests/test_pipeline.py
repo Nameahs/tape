@@ -440,6 +440,56 @@ def test_failures_ending_a_pass_cut_short_by_an_outage_do_not_count(conn):
     assert conn.execute("SELECT COUNT(*) FROM fetch_failures").fetchone()[0] == 0
 
 
+class _SlowIndexEdgar(_SlowEdgar):
+    """_SlowEdgar with a daily index per day, for backfill."""
+
+    def __init__(self, clock: list[float], days: dict[date, list[FilingRef]], slow: set[str]) -> None:
+        super().__init__(clock, slow)
+        self.days, self.indexes_read = days, []
+
+    def daily_8k(self, day):
+        self.indexes_read.append(day)
+        return self.days.get(day, [])
+
+    def ticker_for(self, cik):
+        return None
+
+
+def _day_refs(day: date, n: int) -> list[FilingRef]:
+    return [FilingRef(f"0000000009-26-{day:%m%d}{i:02d}", "0000000009", "Slow Co", "8-K",
+                      f"https://www.sec.gov/Archives/edgar/data/9/{day:%m%d}{i}/index.htm") for i in range(n)]
+
+
+def test_slow_documents_on_one_day_do_not_stop_the_backfill(conn, monkeypatch):
+    clock = _fake_clock(monkeypatch)
+    mon, tue, wed = date(2026, 10, 12), date(2026, 10, 13), date(2026, 10, 14)
+    days = {d: _day_refs(d, 4) for d in (mon, tue, wed)}
+    # Two documents that trickle to the deadline on Monday, among filings that fetch: past the pass budget.
+    slow = {days[mon][0].accession_no, days[mon][2].accession_no}
+    edgar = _SlowIndexEdgar(clock, days, slow)
+
+    stats = backfill(conn, edgar, FakeJev(), Settings(), days=3, end=date(2026, 10, 15))
+
+    assert edgar.indexes_read == [mon, tue, wed]
+    assert (stats.fetched, stats.fetch_errors) == (10, 2)
+    stored = {r[0] for r in conn.execute("SELECT accession_no FROM filings")}
+    assert {r.accession_no for r in days[tue] + days[wed]} <= stored
+    assert {r[0] for r in conn.execute("SELECT accession_no FROM fetch_failures")} == slow
+
+
+def test_a_backfill_day_where_every_fetch_times_out_still_stops_it(conn, monkeypatch):
+    clock = _fake_clock(monkeypatch)
+    mon, tue = date(2026, 10, 12), date(2026, 10, 13)
+    days = {mon: _day_refs(mon, 4), tue: _day_refs(tue, 1)}
+    edgar = _SlowIndexEdgar(clock, days, {r.accession_no for r in days[mon]})
+
+    with pytest.raises(httpx.ReadTimeout):
+        backfill(conn, edgar, FakeJev(), Settings(), days=2, end=date(2026, 10, 14))
+
+    assert edgar.indexes_read == [mon]
+    assert conn.execute("SELECT COUNT(*) FROM fetch_failures").fetchone()[0] == 0
+
+
 def test_time_spent_on_filings_that_fetch_does_not_count_towards_the_budget(conn, monkeypatch):
     clock = _fake_clock(monkeypatch)
     refs = _refs(5)
