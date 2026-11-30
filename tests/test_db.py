@@ -674,7 +674,9 @@ def test_set_ticker_does_not_overwrite_an_existing_ticker(conn):
 
 
 def _httpx_error_names(cls=httpx.TransportError):
-    return [cls.__name__] + [name for sub in cls.__subclasses__() for name in _httpx_error_names(sub)]
+    # Only httpx's own classes: migration 11 cleaned up stores written before Tape defined subclasses.
+    own = [cls.__name__] if cls.__module__.startswith("httpx") else []
+    return own + [name for sub in cls.__subclasses__() for name in _httpx_error_names(sub)]
 
 
 def _status_error(status):

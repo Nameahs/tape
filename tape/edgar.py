@@ -62,6 +62,10 @@ MAX_DOCUMENT_BYTES = 5_000_000
 # long as the trickle lasts. Past the deadline the request fails as a read timeout, which Edgar.get retries
 # and is_outage counts as EDGAR's fault.
 REQUEST_DEADLINE = 60.0
+# How many times one URL may run into REQUEST_DEADLINE before Edgar.get gives up on it. A request that
+# took the whole deadline is a sign the next one seconds later will too, so it gets one retry rather
+# than the full MAX_ATTEMPTS; otherwise one trickling URL holds the pass for about four minutes.
+DEADLINE_ATTEMPTS = 2
 
 log = logging.getLogger(__name__)
 _monotonic = time.monotonic  # the request deadline's clock; tests replace it rather than time.monotonic
@@ -103,6 +107,10 @@ def is_outage(exc: Exception) -> bool:
     if isinstance(exc, httpx.HTTPStatusError):
         return exc.response.status_code in RETRY_STATUSES
     return isinstance(exc, httpx.TransportError)
+
+
+class DeadlineExceeded(httpx.ReadTimeout):
+    """An EDGAR request that was still downloading at REQUEST_DEADLINE."""
 
 
 class EmptyFilingError(ValueError):
@@ -165,14 +173,18 @@ class Edgar:
     def get(self, url: str, max_bytes: int | None = None) -> httpx.Response:
         """GET `url` with throttling and retries. The body is streamed and must arrive within
         REQUEST_DEADLINE. With `max_bytes`, a successful body is cut off after that many bytes (decoded, so
-        after gzip), with a warning naming the URL."""
+        after gzip), with a warning naming the URL. A request that runs into the deadline is retried
+        only DEADLINE_ATTEMPTS - 1 times, since each such attempt costs the whole deadline."""
+        deadline_hits = 0
         for attempt in range(MAX_ATTEMPTS):
             self._throttle.wait()
             try:
                 resp = self._get_streamed(url, max_bytes)
-            except httpx.TransportError:
+            except httpx.TransportError as e:
                 # Connection resets and read timeouts are usually a blip; one shouldn't fail a pass.
-                if attempt == MAX_ATTEMPTS - 1:
+                if isinstance(e, DeadlineExceeded):
+                    deadline_hits += 1
+                if attempt == MAX_ATTEMPTS - 1 or deadline_hits >= DEADLINE_ATTEMPTS:
                     raise
                 log.warning("EDGAR request failed, retrying: %s", url, exc_info=True)
                 time.sleep(2**attempt)
@@ -198,7 +210,7 @@ class Edgar:
             truncated = False
             for chunk in resp.iter_bytes():
                 if _monotonic() > deadline:
-                    raise httpx.ReadTimeout(f"{url} took longer than {REQUEST_DEADLINE:.0f}s to download",
+                    raise DeadlineExceeded(f"{url} took longer than {REQUEST_DEADLINE:.0f}s to download",
                                             request=resp.request)
                 body += chunk
                 if cap is not None and len(body) > cap:

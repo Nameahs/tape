@@ -38,7 +38,7 @@ Everything runs inside one Agent37 workspace. Plain Python does the repeatable w
 
 | Component | Module | Job | Runs as |
 | --- | --- | --- | --- |
-| Ingester | `tape/edgar.py` | Polls EDGAR's latest-filings Atom feed for 8-Ks, then pulls each filing's main document and press release exhibit (EX-99.1, or the first other EX-99 when there is none), reading at most 5 MB of each document and giving up on any EDGAR request that takes longer than 60 s | Agent37 scheduled job, every 5 minutes in market hours |
+| Ingester | `tape/edgar.py` | Polls EDGAR's latest-filings Atom feed for 8-Ks, then pulls each filing's main document and press release exhibit (EX-99.1, or the first other EX-99 when there is none), reading at most 5 MB of each document and giving up on any EDGAR request that takes longer than 60 s (retried once, since a second attempt usually trickles too) | Agent37 scheduled job, every 5 minutes in market hours |
 | Cleaner | `tape/clean.py` | Strips HTML, keeps the item headings and the first part of the exhibit, labeled with its type, trims to Jev's input budget | Same job, after ingest |
 | Scorer | `tape/score.py` | Sends each cleaned filing to Jev with the question set below; stores every answer and its cost | Same job, after clean |
 | Router | `tape/route.py` | Applies thresholds: brief now, add to the evening digest, or log only | Same job, after score |
