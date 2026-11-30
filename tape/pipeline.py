@@ -130,6 +130,12 @@ def ingest(conn: sqlite3.Connection, edgar: Edgar, refs: Iterable[FilingRef], se
     skip = db.known_accessions(conn, accessions) | {r["accession_no"] for r in db.fetch_given_up(conn, accessions)}
     outages_in_a_row = 0
     outage_seconds = 0.0
+    # Filings that failed as outages, held until we know whether EDGAR was serving other filings. Once a
+    # later fetch succeeds, EDGAR was evidently up, so the failure was about the filing's own documents (one
+    # that always trickles past the deadline, say) and counts towards fetch_given_up like any other.
+    # Otherwise such a filing is retried at full cost on every pass for as long as the feed lists it.
+    unconfirmed: list[tuple[str, Exception]] = []
+    served = False
     for ref in refs:
         if ref.accession_no in skip:
             continue
@@ -147,12 +153,13 @@ def ingest(conn: sqlite3.Connection, edgar: Edgar, refs: Iterable[FilingRef], se
         except Exception as e:
             stats.fetch_errors += 1
             if is_edgar_outage(e):
-                # Not this filing's fault, so it must not count towards fetch_given_up: a long enough
-                # outage would drop every filing on the feed for good.
+                # Possibly not this filing's fault, so it only counts towards fetch_given_up once another
+                # filing fetches (see unconfirmed): a long enough outage would drop every filing on the feed.
                 stats.outage = True
                 outages_in_a_row += 1
                 log.warning("EDGAR failed to serve %s; leaving it for a later pass: %s", ref.accession_no, e)
                 outage_seconds += _monotonic() - started
+                unconfirmed.append((ref.accession_no, e))
                 if outages_in_a_row >= FETCH_OUTAGE_STOP_AFTER:
                     log.warning("EDGAR looks to be down; leaving the remaining filings for a later pass")
                     return e
@@ -176,7 +183,24 @@ def ingest(conn: sqlite3.Connection, edgar: Edgar, refs: Iterable[FilingRef], se
             db.upsert_filing(conn, filing)
             db.clear_fetch_failure(conn, ref.accession_no)
         stats.fetched += 1
+        served = True
+        _charge_unconfirmed(conn, unconfirmed)
+    if served:
+        # The pass ran to the end with EDGAR serving filings, so failures after the last good fetch were
+        # not the start of an outage either. A pass cut short above leaves them uncounted, as #135 needs.
+        _charge_unconfirmed(conn, unconfirmed)
     return None
+
+
+def _charge_unconfirmed(conn: sqlite3.Connection, unconfirmed: list[tuple[str, Exception]]) -> None:
+    """Count the outage failures in `unconfirmed` against their filings, now that EDGAR was shown to be up."""
+    for accession_no, e in unconfirmed:
+        with db.transaction(conn):
+            attempts = db.record_fetch_failure(conn, accession_no, f"{type(e).__name__}: {e}")
+        if attempts >= db.MAX_FETCH_ATTEMPTS:
+            log.warning("giving up on fetching %s after %d failed attempts; EDGAR served other filings each time",
+                        accession_no, attempts)
+    unconfirmed.clear()
 
 
 def feed_gap(conn: sqlite3.Connection, page: FeedPage) -> bool:
