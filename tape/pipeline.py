@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
@@ -19,6 +19,7 @@ from tape.config import Settings
 from tape.edgar import (
     EDGAR_DAILY_INDEX_START,
     ET,
+    DeadlineExceeded,
     Edgar,
     EdgarBlockedError,
     EmptyFilingError,
@@ -118,12 +119,17 @@ def recorded(conn: sqlite3.Connection, kind: str) -> Iterator[PassStats]:
 
 
 def ingest(conn: sqlite3.Connection, edgar: Edgar, refs: Iterable[FilingRef], settings: Settings,
-           stats: PassStats, outage_budget: float | None = FETCH_OUTAGE_BUDGET) -> Exception | None:
+           stats: PassStats, outage_budget: float | None = FETCH_OUTAGE_BUDGET,
+           edgar_up: bool = False) -> Exception | None:
     """Fetch and store the new filings in `refs`.
 
     Returns the error that cut the pass short, if EDGAR blocked us, looks to be down, or has used up
     `outage_budget` seconds on failures (None for no limit); the filings not yet fetched are left for a
     later pass.
+
+    `edgar_up` says the caller has just had a good answer from EDGAR (the feed, a daily index), so a
+    document that trickled past the deadline in a call where nothing else fetched still counts against
+    its filing; see _was_serving.
     """
     refs = list(refs)
     stats.discovered += len(refs)
@@ -194,6 +200,12 @@ def ingest(conn: sqlite3.Connection, edgar: Edgar, refs: Iterable[FilingRef], se
         # The pass ran to the end with EDGAR serving filings, so failures after the last good fetch were
         # not the start of an outage either. A pass cut short above leaves them uncounted, as #135 needs.
         _charge_unconfirmed(conn, unconfirmed)
+    elif edgar_up:
+        # Nothing else fetched (outside market hours the feed's other filings are mostly stored already),
+        # but the caller's own request just got through. A filing whose documents were still arriving at
+        # the deadline was being served, slowly; left uncharged it would be retried at two deadline-length
+        # requests a pass, and flag each pass as an outage, for as long as the feed lists it.
+        _charge_unconfirmed(conn, unconfirmed, _was_serving)
     _flag_outage(stats, unconfirmed)
     return None
 
@@ -210,9 +222,23 @@ def _flag_outage(stats: PassStats, unconfirmed: list[tuple[str, Exception]]) -> 
         stats.outage = True
 
 
-def _charge_unconfirmed(conn: sqlite3.Connection, unconfirmed: list[tuple[str, Exception]]) -> None:
-    """Count the outage failures in `unconfirmed` against their filings, now that EDGAR was shown to be up."""
+def _was_serving(e: Exception) -> bool:
+    """Whether an outage failure still shows EDGAR answering: a document cut off at REQUEST_DEADLINE was
+    arriving, just too slowly. A 5xx, a connect error or a read that never started could be the host going
+    down after the caller's last good request, so those stay held.
+    """
+    return isinstance(e, DeadlineExceeded)
+
+
+def _charge_unconfirmed(conn: sqlite3.Connection, unconfirmed: list[tuple[str, Exception]],
+                        which: Callable[[Exception], bool] | None = None) -> None:
+    """Count the outage failures in `unconfirmed` (those `which` accepts, if given) against their filings,
+    now that EDGAR was shown to be up. Charged failures are removed from `unconfirmed`; the rest stay held.
+    """
+    held = [(a, e) for a, e in unconfirmed if which is not None and not which(e)]
     for accession_no, e in unconfirmed:
+        if which is not None and not which(e):
+            continue
         with db.transaction(conn):
             attempts = db.record_fetch_failure(conn, accession_no, f"{type(e).__name__}: {e}")
         if attempts >= db.MAX_FETCH_ATTEMPTS:
@@ -222,7 +248,7 @@ def _charge_unconfirmed(conn: sqlite3.Connection, unconfirmed: list[tuple[str, E
             # Correct the "EDGAR failed to serve" line logged when it failed: the problem is this filing's.
             log.warning("fetch failed for %s (attempt %d of %d), though EDGAR served other filings: %s",
                         accession_no, attempts, db.MAX_FETCH_ATTEMPTS, e)
-    unconfirmed.clear()
+    unconfirmed[:] = held
 
 
 def feed_gap(conn: sqlite3.Connection, page: FeedPage) -> bool:

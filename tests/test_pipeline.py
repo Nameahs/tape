@@ -10,7 +10,7 @@ from typesafe_sdk import TypeSafeAPIError, TypeSafeAPITimeoutError
 
 from tape import db, pipeline
 from tape.config import Settings, Thresholds
-from tape.edgar import FEED_URL, TICKERS_URL, Edgar, EdgarBlockedError, FeedPage, FilingRef
+from tape.edgar import FEED_URL, TICKERS_URL, DeadlineExceeded, Edgar, EdgarBlockedError, FeedPage, FilingRef
 from tape.pipeline import PassStats, backfill, feed_gap, rescore_routes, run_pass, score_and_route, today_et
 from tests.conftest import make_filing, make_score
 from tests.fakes import FakeJev
@@ -359,14 +359,16 @@ def test_ingest_stops_after_three_outage_failures_in_a_row(conn, no_backoff):
 class _SlowEdgar:
     """Fetches that take `seconds` on a fake clock and time out for the accessions in `slow`."""
 
-    def __init__(self, clock: list[float], slow: set[str], seconds: float = 121.0, ok_seconds: float = 1.0) -> None:
+    def __init__(self, clock: list[float], slow: set[str], seconds: float = 121.0, ok_seconds: float = 1.0,
+                 error: type[httpx.ReadTimeout] = httpx.ReadTimeout) -> None:
         self.clock, self.slow, self.seconds, self.ok_seconds, self.fetched = clock, slow, seconds, ok_seconds, []
+        self.error = error
 
     def fetch(self, ref, max_chars):
         self.fetched.append(ref.accession_no)
         if ref.accession_no in self.slow:
             self.clock[0] += self.seconds
-            raise httpx.ReadTimeout(f"{ref.index_url} took longer than 60s to download")
+            raise self.error(f"{ref.index_url} took longer than 60s to download")
         self.clock[0] += self.ok_seconds
         return make_filing(accession_no=ref.accession_no)
 
@@ -495,6 +497,76 @@ def test_failures_ending_a_pass_cut_short_by_an_outage_do_not_count(conn):
 
     assert isinstance(stopped, httpx.ReadTimeout)
     assert conn.execute("SELECT COUNT(*) FROM fetch_failures").fetchone()[0] == 0
+
+
+def test_a_lone_slow_filing_is_charged_when_the_caller_saw_edgar_up(conn, monkeypatch, caplog):
+    # Outside market hours the feed's other filings are already stored, so nothing else fetches.
+    clock = _fake_clock(monkeypatch)
+    (slow,) = _refs(1)
+
+    for _ in range(db.MAX_FETCH_ATTEMPTS):
+        edgar = _SlowEdgar(clock, {slow.accession_no}, error=DeadlineExceeded)
+        stats = PassStats()
+        with caplog.at_level("WARNING", logger="tape.pipeline"):
+            assert pipeline.ingest(conn, edgar, [slow], Settings(), stats, edgar_up=True) is None
+        assert (stats.fetch_errors, stats.outage) == (1, False)
+
+    assert [r["accession_no"] for r in db.fetch_given_up(conn)] == [slow.accession_no]
+    assert "giving up on fetching" in caplog.text
+
+
+@pytest.mark.parametrize("error", [httpx.ReadTimeout, httpx.ConnectTimeout])
+def test_a_lone_timeout_that_never_started_arriving_stays_uncharged(conn, monkeypatch, error):
+    clock = _fake_clock(monkeypatch)
+    (slow,) = _refs(1)
+    stats = PassStats()
+
+    pipeline.ingest(conn, _SlowEdgar(clock, {slow.accession_no}, error=error), [slow], Settings(), stats,
+                    edgar_up=True)
+
+    assert stats.outage
+    assert conn.execute("SELECT COUNT(*) FROM fetch_failures").fetchone()[0] == 0
+
+
+def test_a_lone_slow_filing_stays_uncharged_without_the_callers_evidence(conn, monkeypatch):
+    clock = _fake_clock(monkeypatch)
+    (slow,) = _refs(1)
+    stats = PassStats()
+
+    pipeline.ingest(conn, _SlowEdgar(clock, {slow.accession_no}, error=DeadlineExceeded), [slow], Settings(),
+                    stats)
+
+    assert stats.outage
+    assert conn.execute("SELECT COUNT(*) FROM fetch_failures").fetchone()[0] == 0
+
+
+def test_the_callers_evidence_does_not_charge_a_pass_cut_short_by_an_outage(conn):
+    refs = _refs(4)
+    edgar = _SlowEdgar([0.0], {r.accession_no for r in refs}, seconds=1.0, error=DeadlineExceeded)
+    stats = PassStats()
+
+    stopped = pipeline.ingest(conn, edgar, refs, Settings(), stats, edgar_up=True)
+
+    assert isinstance(stopped, DeadlineExceeded) and stats.outage
+    assert conn.execute("SELECT COUNT(*) FROM fetch_failures").fetchone()[0] == 0
+
+
+def test_the_callers_evidence_charges_only_the_deadline_failures(conn, monkeypatch):
+    clock = _fake_clock(monkeypatch)
+    trickled, refused = _refs(2)
+
+    class _Mixed(_SlowEdgar):
+        def fetch(self, ref, max_chars):
+            self.error = DeadlineExceeded if ref == trickled else httpx.ConnectTimeout
+            return super().fetch(ref, max_chars)
+
+    stats = PassStats()
+    pipeline.ingest(conn, _Mixed(clock, {trickled.accession_no, refused.accession_no}, seconds=10.0),
+                    [trickled, refused], Settings(), stats, edgar_up=True)
+
+    assert [r["accession_no"] for r in conn.execute("SELECT accession_no FROM fetch_failures")] == [
+        trickled.accession_no]
+    assert stats.outage  # the connect timeout is still held
 
 
 class _SlowIndexEdgar(_SlowEdgar):
