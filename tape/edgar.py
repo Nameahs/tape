@@ -66,6 +66,9 @@ REQUEST_DEADLINE = 60.0
 # took the whole deadline is a sign the next one seconds later will too, so it gets one retry rather
 # than the full MAX_ATTEMPTS; otherwise one trickling URL holds the pass for about four minutes.
 DEADLINE_ATTEMPTS = 2
+# The least text an exhibit cut off at REQUEST_DEADLINE must yield to be scored. Less than this is a
+# letterhead and a heading, not the release, so the filing fails as before and a later pass retries it.
+MIN_PARTIAL_EXHIBIT_CHARS = 500
 
 log = logging.getLogger(__name__)
 _monotonic = time.monotonic  # the request deadline's clock; tests replace it rather than time.monotonic
@@ -107,6 +110,15 @@ def is_outage(exc: Exception) -> bool:
     if isinstance(exc, httpx.HTTPStatusError):
         return exc.response.status_code in RETRY_STATUSES
     return isinstance(exc, httpx.TransportError)
+
+
+# The response extension Edgar.get sets on a body it cut off at REQUEST_DEADLINE under keep_partial.
+_PARTIAL = "tape_partial"
+
+
+def is_partial(resp: httpx.Response) -> bool:
+    """Whether `resp` holds only the part of its body that arrived before REQUEST_DEADLINE."""
+    return bool(resp.extensions.get(_PARTIAL))
 
 
 class DeadlineExceeded(httpx.ReadTimeout):
@@ -170,16 +182,20 @@ class Edgar:
         self._tickers: dict[str, str] | None = None
         self._tickers_failed_at: float | None = None
 
-    def get(self, url: str, max_bytes: int | None = None) -> httpx.Response:
+    def get(self, url: str, max_bytes: int | None = None, keep_partial: bool = False) -> httpx.Response:
         """GET `url` with throttling and retries. The body is streamed and must arrive within
         REQUEST_DEADLINE. With `max_bytes`, a successful body is cut off after that many bytes (decoded, so
         after gzip), with a warning naming the URL. A request that runs into the deadline is retried
-        only DEADLINE_ATTEMPTS - 1 times, since each such attempt costs the whole deadline."""
+        only DEADLINE_ATTEMPTS - 1 times, since each such attempt costs the whole deadline.
+
+        With `keep_partial`, a successful response still downloading at the deadline is returned with
+        what arrived before it instead of failing, with a warning, and `is_partial` is true for it. Only
+        for documents whose start is useful on its own: an index page or the feed cut off is no use."""
         deadline_hits = 0
         for attempt in range(MAX_ATTEMPTS):
             self._throttle.wait()
             try:
-                resp = self._get_streamed(url, max_bytes)
+                resp = self._get_streamed(url, max_bytes, keep_partial)
             except httpx.TransportError as e:
                 # Connection resets and read timeouts are usually a blip; one shouldn't fail a pass.
                 if isinstance(e, DeadlineExceeded):
@@ -200,16 +216,19 @@ class Edgar:
             return resp
         raise AssertionError("unreachable")  # the last attempt always returns or raises
 
-    def _get_streamed(self, url: str, max_bytes: int | None) -> httpx.Response:
+    def _get_streamed(self, url: str, max_bytes: int | None, keep_partial: bool = False) -> httpx.Response:
         deadline = _monotonic() + REQUEST_DEADLINE
         with self._client.stream("GET", url) as resp:
             # Error pages are read in full (they are small, and the block-page check needs the body), but
             # still within the deadline.
             cap = max_bytes if resp.is_success else None
             body = bytearray()
-            truncated = False
+            truncated = partial = False
             for chunk in resp.iter_bytes():
                 if _monotonic() > deadline:
+                    if keep_partial and resp.is_success and body:
+                        partial = True
+                        break
                     raise DeadlineExceeded(f"{url} took longer than {REQUEST_DEADLINE:.0f}s to download",
                                             request=resp.request)
                 body += chunk
@@ -220,10 +239,15 @@ class Edgar:
             del body[max_bytes:]
             del body[len(_trim_partial_utf8(body)):]
             log.warning("%s is larger than %d bytes; using only its first %d", url, max_bytes, max_bytes)
+        if partial:
+            del body[len(_trim_partial_utf8(body)):]
+            log.warning("%s was still downloading at the %.0fs deadline; using the first %d bytes",
+                        url, REQUEST_DEADLINE, len(body))
         # The body is already decoded, so drop the headers that describe the wire form.
         headers = [(k, v) for k, v in resp.headers.multi_items()
                    if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")]
-        return httpx.Response(resp.status_code, headers=headers, content=bytes(body), request=resp.request)
+        return httpx.Response(resp.status_code, headers=headers, content=bytes(body), request=resp.request,
+                              extensions={_PARTIAL: True} if partial else None)
 
     # Discovery ---------------------------------------------------------------------------
 
@@ -312,12 +336,10 @@ class Edgar:
     def fetch(self, ref: FilingRef, max_chars: int) -> Filing:
         index = parse_index_page(decode_document(self.get(ref.index_url)), ref.index_url)
         main_html = decode_document(self.get(index.main_url, MAX_DOCUMENT_BYTES)) if index.main_url else ""
-        exhibit_html = (decode_document(self.get(index.exhibit_url, MAX_DOCUMENT_BYTES))
-                        if index.exhibit_url else None)
+        exhibit_text = self._exhibit_text(index.exhibit_url) if index.exhibit_url else None
         # The body is converted once: the state text and, when the index lists no items, the item
         # headings are both read from it, and a Workiva body can be a few MB of HTML.
         main_text = html_to_text(main_html)
-        exhibit_text = html_to_text(exhibit_html) if exhibit_html else None
         text = state_text(main_text, exhibit_text, max_chars, index.exhibit_type)
         if not text.strip():
             # Nothing to score: no 8-K or EX-99 document on the index page, or only images. Raise so
@@ -334,6 +356,17 @@ class Edgar:
             ticker=self.ticker_for(ref.cik),
             clean_text=text,
         )
+
+    def _exhibit_text(self, url: str) -> str | None:
+        """The exhibit's text. An exhibit still downloading at REQUEST_DEADLINE is kept as far as it got,
+        since only its start reaches the state text, unless that is too little to score."""
+        resp = self.get(url, MAX_DOCUMENT_BYTES, keep_partial=True)
+        html = decode_document(resp)
+        text = html_to_text(html) if html else None
+        if is_partial(resp) and len((text or "").strip()) < MIN_PARTIAL_EXHIBIT_CHARS:
+            raise DeadlineExceeded(f"{url} took longer than {REQUEST_DEADLINE:.0f}s to download and yielded "
+                                   f"under {MIN_PARTIAL_EXHIBIT_CHARS} characters before it", request=resp.request)
+        return text
 
 
 def _body_items(main_text: str) -> list[str]:
