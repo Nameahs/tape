@@ -1088,6 +1088,67 @@ def test_keep_partial_does_not_keep_an_error_page_cut_at_the_deadline(monkeypatc
     assert route.call_count == DEADLINE_ATTEMPTS
 
 
+def _slow_exhibit(clock: _FakeClock, head: str):
+    """An exhibit that sends `head` at once, then trickles table rows until well past the deadline."""
+    clock.now += 1
+    yield f"<html><body><p>{head}</p>".encode()
+    for _ in range(100):
+        clock.now += 10
+        yield b"<p>Appendix table row.</p>"
+
+
+@respx.mock
+def test_fetch_scores_what_arrived_of_an_exhibit_that_trickles_past_the_deadline(monkeypatch, caplog):
+    from tape.edgar import MIN_PARTIAL_EXHIBIT_CHARS
+
+    clock = _FakeClock()
+    monkeypatch.setattr("tape.edgar._monotonic", clock)
+    _mock_filing(respx)
+    release = "Record quarterly revenue. " * (MIN_PARTIAL_EXHIBIT_CHARS // 20)
+    route = respx.get(DOC)
+    route.side_effect = lambda request: httpx.Response(200, content=_slow_exhibit(clock, release))
+    ref = FilingRef("0000000001-26-000101", "0000000001", "Example Corp", "8-K", INDEX)
+    filing = Edgar("ua", per_second=1000).fetch(ref, max_chars=100_000)
+    assert "interim Chief Executive Officer" in filing.clean_text  # the body is kept
+    assert "Record quarterly revenue." in filing.clean_text
+    assert 0 < filing.clean_text.count("Appendix table row.") <= 6
+    assert route.call_count == 1
+    assert f"{DOC} was still downloading" in caplog.text
+
+
+@respx.mock
+def test_fetch_still_fails_an_exhibit_that_sent_almost_nothing_before_the_deadline(monkeypatch):
+    clock = _FakeClock()
+    monkeypatch.setattr("tape.edgar._monotonic", clock)
+    monkeypatch.setattr("tape.edgar.time.sleep", lambda s: None)
+    _mock_filing(respx)
+
+    def letterhead():
+        clock.now += 1
+        yield b"<html><body><p>EXHIBIT 99.1</p>"
+        clock.now += 100
+        yield b"<p>Record quarterly revenue.</p>"
+
+    respx.get(DOC).side_effect = lambda request: httpx.Response(200, content=letterhead())
+    ref = FilingRef("0000000001-26-000101", "0000000001", "Example Corp", "8-K", INDEX)
+    with pytest.raises(httpx.ReadTimeout, match="under 500 characters") as exc:
+        Edgar("ua", per_second=1000).fetch(ref, max_chars=100_000)
+    assert is_outage(exc.value)
+
+
+@respx.mock
+def test_fetch_does_not_keep_a_body_cut_off_at_the_deadline(monkeypatch):
+    clock = _FakeClock()
+    monkeypatch.setattr("tape.edgar._monotonic", clock)
+    monkeypatch.setattr("tape.edgar.time.sleep", lambda s: None)
+    _mock_filing(respx)
+    respx.get(f"{FOLDER}/exmp-20261013.htm").side_effect = (
+        lambda request: httpx.Response(200, content=_slow_exhibit(clock, "Item 5.02 " * 100)))
+    ref = FilingRef("0000000001-26-000101", "0000000001", "Example Corp", "8-K", INDEX)
+    with pytest.raises(httpx.ReadTimeout):
+        Edgar("ua", per_second=1000).fetch(ref, max_chars=100_000)
+
+
 @respx.mock
 @pytest.mark.parametrize("status", [200, 503])
 def test_an_index_page_or_error_body_that_trickles_in_hits_the_deadline_too(monkeypatch, status):
