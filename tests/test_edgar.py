@@ -1174,6 +1174,20 @@ def test_fetch_does_not_keep_a_body_cut_off_at_the_deadline_without_an_exhibit(m
 
 
 @respx.mock
+@pytest.mark.parametrize("exhibit", ["<html><body><img src='p1.jpg'></body></html>", ""])
+def test_fetch_does_not_keep_a_cut_off_body_when_the_exhibit_has_no_text(monkeypatch, exhibit):
+    clock = _FakeClock()
+    monkeypatch.setattr("tape.edgar._monotonic", clock)
+    _mock_filing(respx)
+    respx.get(DOC).respond(200, text=exhibit)
+    respx.get(BODY).side_effect = lambda request: httpx.Response(200, content=_slow_exhibit(clock, "Item 5.02 " * 100))
+    ref = FilingRef("0000000001-26-000101", "0000000001", "Example Corp", "8-K", INDEX)
+    with pytest.raises(httpx.ReadTimeout, match=f"{BODY} took longer than 60s") as exc:
+        Edgar("ua", per_second=1000).fetch(ref, max_chars=100_000)
+    assert is_outage(exc.value)
+
+
+@respx.mock
 @pytest.mark.parametrize("status", [200, 503])
 def test_an_index_page_or_error_body_that_trickles_in_hits_the_deadline_too(monkeypatch, status):
     clock = _FakeClock()
