@@ -335,7 +335,11 @@ class Edgar:
 
     def fetch(self, ref: FilingRef, max_chars: int) -> Filing:
         index = parse_index_page(decode_document(self.get(ref.index_url)), ref.index_url)
-        main_html = decode_document(self.get(index.main_url, MAX_DOCUMENT_BYTES)) if index.main_url else ""
+        # A Workiva body can be a few MB that trickle in when EDGAR is busy. With an exhibit to carry the
+        # filing, a body cut off at REQUEST_DEADLINE only loses its tail (the cover page and item headings
+        # come first); without one it would be the only text scored, so it fails as before.
+        main_html = decode_document(self.get(index.main_url, MAX_DOCUMENT_BYTES,
+                                             keep_partial=bool(index.exhibit_url))) if index.main_url else ""
         exhibit_text = self._exhibit_text(index.exhibit_url) if index.exhibit_url else None
         # The body is converted once: the state text and, when the index lists no items, the item
         # headings are both read from it, and a Workiva body can be a few MB of HTML.

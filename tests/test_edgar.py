@@ -1136,17 +1136,41 @@ def test_fetch_still_fails_an_exhibit_that_sent_almost_nothing_before_the_deadli
     assert is_outage(exc.value)
 
 
+BODY = f"{FOLDER}/exmp-20261013.htm"
+
+
 @respx.mock
-def test_fetch_does_not_keep_a_body_cut_off_at_the_deadline(monkeypatch):
+def test_fetch_keeps_a_body_cut_off_at_the_deadline_when_the_exhibit_arrived(monkeypatch, caplog):
     clock = _FakeClock()
     monkeypatch.setattr("tape.edgar._monotonic", clock)
     monkeypatch.setattr("tape.edgar.time.sleep", lambda s: None)
     _mock_filing(respx)
-    respx.get(f"{FOLDER}/exmp-20261013.htm").side_effect = (
-        lambda request: httpx.Response(200, content=_slow_exhibit(clock, "Item 5.02 " * 100)))
+    route = respx.get(BODY)
+    route.side_effect = lambda request: httpx.Response(
+        200, content=_slow_exhibit(clock, "Item 5.02 Departure of Directors or Certain Officers"))
     ref = FilingRef("0000000001-26-000101", "0000000001", "Example Corp", "8-K", INDEX)
-    with pytest.raises(httpx.ReadTimeout):
+    filing = Edgar("ua", per_second=1000).fetch(ref, max_chars=100_000)
+    assert "Item 5.02 Departure of Directors" in filing.clean_text  # what arrived of the body
+    assert 0 < filing.clean_text.count("Appendix table row.") <= 6
+    assert "withdrew its full-year guidance" in filing.clean_text  # the exhibit, in full
+    assert route.call_count == 1  # one deadline, not DEADLINE_ATTEMPTS of them
+    assert f"{BODY} was still downloading" in caplog.text
+
+
+@respx.mock
+def test_fetch_does_not_keep_a_body_cut_off_at_the_deadline_without_an_exhibit(monkeypatch):
+    clock = _FakeClock()
+    monkeypatch.setattr("tape.edgar._monotonic", clock)
+    monkeypatch.setattr("tape.edgar.time.sleep", lambda s: None)
+    _mock_filing(respx)
+    respx.get(INDEX).respond(200, text=_index_with_exhibits())
+    route = respx.get(BODY)
+    route.side_effect = lambda request: httpx.Response(200, content=_slow_exhibit(clock, "Item 5.02 " * 100))
+    ref = FilingRef("0000000001-26-000101", "0000000001", "Example Corp", "8-K", INDEX)
+    with pytest.raises(httpx.ReadTimeout) as exc:
         Edgar("ua", per_second=1000).fetch(ref, max_chars=100_000)
+    assert is_outage(exc.value)
+    assert route.call_count == DEADLINE_ATTEMPTS
 
 
 @respx.mock
