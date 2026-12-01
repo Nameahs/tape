@@ -606,6 +606,65 @@ def test_slow_documents_on_one_day_do_not_stop_the_backfill(conn, monkeypatch):
     assert {r[0] for r in conn.execute("SELECT accession_no FROM fetch_failures")} == slow
 
 
+class _LoneSlowFeedEdgar(_SlowEdgar):
+    """A feed listing `refs` (all slow ones but those stored already), for run_pass."""
+
+    def __init__(self, clock: list[float], refs: list[FilingRef], slow: set[str]) -> None:
+        super().__init__(clock, slow, error=DeadlineExceeded)
+        self.refs = refs
+
+    def latest_8k(self):
+        return FeedPage(self.refs, full=False)
+
+    def ticker_for(self, cik):
+        return None
+
+
+def test_a_pass_whose_only_new_filing_trickles_charges_it_and_is_not_an_outage(conn, monkeypatch):
+    clock = _fake_clock(monkeypatch)
+    stored, slow = _refs(2)
+    db.upsert_filing(conn, make_filing(accession_no=stored.accession_no))
+    conn.commit()
+
+    for _ in range(db.MAX_FETCH_ATTEMPTS):
+        edgar = _LoneSlowFeedEdgar(clock, [slow, stored], {slow.accession_no})
+        stats = run_pass(conn, edgar, FakeJev(), Settings())
+        assert edgar.fetched == [slow.accession_no]
+        assert (stats.fetch_errors, stats.outage) == (1, False)
+
+    assert [r["accession_no"] for r in db.fetch_given_up(conn)] == [slow.accession_no]
+    assert [r["outage"] for r in _runs(conn)] == [0] * db.MAX_FETCH_ATTEMPTS
+
+    edgar = _LoneSlowFeedEdgar(clock, [slow, stored], {slow.accession_no})
+    run_pass(conn, edgar, FakeJev(), Settings())
+    assert edgar.fetched == []
+
+
+def test_a_pass_with_three_trickling_filings_in_a_row_still_charges_nothing(conn, monkeypatch):
+    clock = _fake_clock(monkeypatch)
+    refs = _refs(3)
+    edgar = _LoneSlowFeedEdgar(clock, refs, {r.accession_no for r in refs})
+    edgar.seconds = 10.0
+
+    stats = run_pass(conn, edgar, FakeJev(), Settings())
+
+    assert stats.outage
+    assert conn.execute("SELECT COUNT(*) FROM fetch_failures").fetchone()[0] == 0
+
+
+def test_backfill_charges_a_lone_slow_filing_on_a_day_whose_index_it_read(conn, monkeypatch):
+    clock = _fake_clock(monkeypatch)
+    mon = date(2026, 10, 12)
+    (slow,) = _day_refs(mon, 1)
+    edgar = _SlowIndexEdgar(clock, {mon: [slow]}, {slow.accession_no})
+    edgar.error = DeadlineExceeded
+
+    stats = backfill(conn, edgar, FakeJev(), Settings(), days=1, end=date(2026, 10, 13))
+
+    assert not stats.outage
+    assert [r[0] for r in conn.execute("SELECT accession_no FROM fetch_failures")] == [slow.accession_no]
+
+
 def test_a_backfill_day_where_every_fetch_times_out_still_stops_it(conn, monkeypatch):
     clock = _fake_clock(monkeypatch)
     mon, tue = date(2026, 10, 12), date(2026, 10, 13)

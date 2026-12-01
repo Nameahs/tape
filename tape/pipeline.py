@@ -349,7 +349,8 @@ def run_pass(conn: sqlite3.Connection, edgar: Edgar, jev: SystemOneClient, setti
                 stats.feed_gap = True
                 log.warning("none of the %d filings on a full feed are stored; older filings may have been "
                             "missed until the next tape backfill", len(page.refs))
-            stopped = ingest(conn, edgar, page.refs, settings, stats)
+            # The feed just came back from EDGAR, so a lone filing that trickles past the deadline is charged.
+            stopped = ingest(conn, edgar, page.refs, settings, stats, edgar_up=True)
         if not stats.blocked and feed_error is None and stopped is None:
             # The ticker map is another EDGAR download; asking for it now would only prolong the block
             # or wait out the same retries the feed just did.
@@ -389,7 +390,9 @@ def backfill(conn: sqlite3.Connection, edgar: Edgar, jev: SystemOneClient, setti
             # No outage budget: it keeps a scheduled pass inside its 5-minute interval, and a once-a-day
             # backfill has no such limit. Stopping on a day's few slow documents would leave every later
             # day unread; FETCH_OUTAGE_STOP_AFTER still ends the backfill when EDGAR is really down.
-            stopped = ingest(conn, edgar, refs or [], settings, stats, outage_budget=None)
+            # A daily index read is EDGAR answering, the same evidence the feed gives a scheduled pass.
+            stopped = ingest(conn, edgar, refs or [], settings, stats, outage_budget=None,
+                             edgar_up=refs is not None)
             # Score as we go so a long backfill can be interrupted without losing work.
             score_and_route(conn, jev, settings, stats)
             log.info("%s %s", day, stats.summary())
