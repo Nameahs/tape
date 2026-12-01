@@ -26,6 +26,7 @@ from tape.edgar import (
     Throttle,
     decode_document,
     is_outage,
+    is_partial,
     parse_feed,
     parse_form_index,
     parse_index_page,
@@ -1022,6 +1023,69 @@ def test_a_slow_but_steady_document_within_the_deadline_is_read_in_full(monkeypa
 
 
 MAX_BYTES_FOR_TESTS = 1_000_000
+
+
+@respx.mock
+def test_keep_partial_returns_what_arrived_before_the_deadline(monkeypatch, caplog):
+    from tape.edgar import REQUEST_DEADLINE
+
+    clock = _FakeClock()
+    monkeypatch.setattr("tape.edgar._monotonic", clock)
+    served: list = []
+    route = respx.get(DOC)
+    route.mock(return_value=httpx.Response(200, content=_trickle(clock, served),
+                                           headers={"content-type": "text/html"}))
+    resp = Edgar("ua", per_second=1000).get(DOC, max_bytes=MAX_BYTES_FOR_TESTS, keep_partial=True)
+    assert is_partial(resp)
+    assert resp.content == b"<p>slow</p>" * int(REQUEST_DEADLINE / 10)  # the chunk past the deadline is dropped
+    assert route.call_count == 1  # no second deadline-length attempt
+    assert f"{DOC} was still downloading" in caplog.text
+
+
+@respx.mock
+def test_keep_partial_trims_a_character_cut_at_the_deadline(monkeypatch):
+    clock = _FakeClock()
+    monkeypatch.setattr("tape.edgar._monotonic", clock)
+
+    def chunks():
+        clock.now += 10
+        yield "<p>Société</p>".encode() + "—".encode()[:2]
+        clock.now += 100
+        yield "—".encode()[2:] + b"<p>late</p>"
+
+    respx.get(DOC).mock(return_value=httpx.Response(200, content=chunks()))
+    resp = Edgar("ua", per_second=1000).get(DOC, keep_partial=True)
+    assert decode_document(resp) == "<p>Société</p>"
+
+
+@respx.mock
+def test_a_complete_body_is_not_partial():
+    respx.get(DOC).respond(200, text="<p>ok</p>")
+    assert not is_partial(Edgar("ua", per_second=1000).get(DOC, keep_partial=True))
+
+
+@respx.mock
+def test_keep_partial_still_fails_a_body_with_nothing_before_the_deadline(monkeypatch):
+    clock = _FakeClock()
+    monkeypatch.setattr("tape.edgar._monotonic", clock)
+    monkeypatch.setattr("tape.edgar.time.sleep", lambda s: None)
+    route = respx.get(DOC)
+    route.side_effect = lambda request: httpx.Response(200, content=_trickle(clock, [], seconds_per_chunk=100))
+    with pytest.raises(httpx.ReadTimeout):
+        Edgar("ua", per_second=1000).get(DOC, keep_partial=True)
+    assert route.call_count == DEADLINE_ATTEMPTS
+
+
+@respx.mock
+def test_keep_partial_does_not_keep_an_error_page_cut_at_the_deadline(monkeypatch):
+    clock = _FakeClock()
+    monkeypatch.setattr("tape.edgar._monotonic", clock)
+    monkeypatch.setattr("tape.edgar.time.sleep", lambda s: None)
+    route = respx.get(DOC)
+    route.side_effect = lambda request: httpx.Response(503, content=_trickle(clock, []))
+    with pytest.raises(httpx.ReadTimeout):
+        Edgar("ua", per_second=1000).get(DOC, keep_partial=True)
+    assert route.call_count == DEADLINE_ATTEMPTS
 
 
 @respx.mock

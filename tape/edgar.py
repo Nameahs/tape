@@ -109,6 +109,15 @@ def is_outage(exc: Exception) -> bool:
     return isinstance(exc, httpx.TransportError)
 
 
+# The response extension Edgar.get sets on a body it cut off at REQUEST_DEADLINE under keep_partial.
+_PARTIAL = "tape_partial"
+
+
+def is_partial(resp: httpx.Response) -> bool:
+    """Whether `resp` holds only the part of its body that arrived before REQUEST_DEADLINE."""
+    return bool(resp.extensions.get(_PARTIAL))
+
+
 class DeadlineExceeded(httpx.ReadTimeout):
     """An EDGAR request that was still downloading at REQUEST_DEADLINE."""
 
@@ -170,16 +179,20 @@ class Edgar:
         self._tickers: dict[str, str] | None = None
         self._tickers_failed_at: float | None = None
 
-    def get(self, url: str, max_bytes: int | None = None) -> httpx.Response:
+    def get(self, url: str, max_bytes: int | None = None, keep_partial: bool = False) -> httpx.Response:
         """GET `url` with throttling and retries. The body is streamed and must arrive within
         REQUEST_DEADLINE. With `max_bytes`, a successful body is cut off after that many bytes (decoded, so
         after gzip), with a warning naming the URL. A request that runs into the deadline is retried
-        only DEADLINE_ATTEMPTS - 1 times, since each such attempt costs the whole deadline."""
+        only DEADLINE_ATTEMPTS - 1 times, since each such attempt costs the whole deadline.
+
+        With `keep_partial`, a successful response still downloading at the deadline is returned with
+        what arrived before it instead of failing, with a warning, and `is_partial` is true for it. Only
+        for documents whose start is useful on its own: an index page or the feed cut off is no use."""
         deadline_hits = 0
         for attempt in range(MAX_ATTEMPTS):
             self._throttle.wait()
             try:
-                resp = self._get_streamed(url, max_bytes)
+                resp = self._get_streamed(url, max_bytes, keep_partial)
             except httpx.TransportError as e:
                 # Connection resets and read timeouts are usually a blip; one shouldn't fail a pass.
                 if isinstance(e, DeadlineExceeded):
@@ -200,16 +213,19 @@ class Edgar:
             return resp
         raise AssertionError("unreachable")  # the last attempt always returns or raises
 
-    def _get_streamed(self, url: str, max_bytes: int | None) -> httpx.Response:
+    def _get_streamed(self, url: str, max_bytes: int | None, keep_partial: bool = False) -> httpx.Response:
         deadline = _monotonic() + REQUEST_DEADLINE
         with self._client.stream("GET", url) as resp:
             # Error pages are read in full (they are small, and the block-page check needs the body), but
             # still within the deadline.
             cap = max_bytes if resp.is_success else None
             body = bytearray()
-            truncated = False
+            truncated = partial = False
             for chunk in resp.iter_bytes():
                 if _monotonic() > deadline:
+                    if keep_partial and resp.is_success and body:
+                        partial = True
+                        break
                     raise DeadlineExceeded(f"{url} took longer than {REQUEST_DEADLINE:.0f}s to download",
                                             request=resp.request)
                 body += chunk
@@ -220,10 +236,15 @@ class Edgar:
             del body[max_bytes:]
             del body[len(_trim_partial_utf8(body)):]
             log.warning("%s is larger than %d bytes; using only its first %d", url, max_bytes, max_bytes)
+        if partial:
+            del body[len(_trim_partial_utf8(body)):]
+            log.warning("%s was still downloading at the %.0fs deadline; using the first %d bytes",
+                        url, REQUEST_DEADLINE, len(body))
         # The body is already decoded, so drop the headers that describe the wire form.
         headers = [(k, v) for k, v in resp.headers.multi_items()
                    if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")]
-        return httpx.Response(resp.status_code, headers=headers, content=bytes(body), request=resp.request)
+        return httpx.Response(resp.status_code, headers=headers, content=bytes(body), request=resp.request,
+                              extensions={_PARTIAL: True} if partial else None)
 
     # Discovery ---------------------------------------------------------------------------
 
