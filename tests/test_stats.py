@@ -3,7 +3,16 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 
 from tape import db
-from tape.stats import LAST_ERROR_SQL, LAST_PASS_SQL, RUNS_SQL, SPEND_SQL, collect, describe_age, format_stats
+from tape.stats import (
+    LAST_ERROR_SQL,
+    LAST_PASS_SQL,
+    RUNS_SQL,
+    SPEND_SQL,
+    STALE_AFTER,
+    collect,
+    describe_age,
+    format_stats,
+)
 from tests.conftest import make_filing, make_score
 
 TODAY = date(2026, 10, 16)
@@ -312,18 +321,48 @@ def test_last_pass_is_the_latest_pass_in_eastern_time(conn):
     for started_at in ["2026-10-16T13:55:00Z", "2026-10-16T14:05:00Z", "2026-10-16T14:00:00Z"]:
         db.finish_run(conn, db.start_run(conn, "pass", started_at=started_at))
     db.finish_run(conn, db.start_run(conn, "backfill", started_at="2026-10-16T20:00:00Z"))
-    s = collect(conn, days=1, today=TODAY)
+    s = collect(conn, days=1, today=TODAY, now=datetime(2026, 10, 16, 14, 30, tzinfo=UTC))
     assert s.last_pass_at == datetime(2026, 10, 16, 14, 5, tzinfo=UTC)
     assert "Last pass started 2026-10-16 10:05 ET" in format_stats(s).splitlines()
 
 
 def test_last_pass_is_reported_even_when_it_is_older_than_the_window(conn):
     db.finish_run(conn, db.start_run(conn, "pass", started_at="2026-10-01T14:00:00Z"))
-    s = collect(conn, days=7, today=TODAY)
+    s = collect(conn, days=7, today=TODAY, now=datetime(2026, 10, 16, 14, 0, tzinfo=UTC))
     assert s.runs == 0
     lines = format_stats(s).splitlines()
-    assert "Last pass started 2026-10-01 10:00 ET" in lines
+    assert ("Last pass started 2026-10-01 10:00 ET, 15 days ago; if that isn't a weekend or holiday, check that "
+            "the scheduled job is still running") in lines
     assert "No pipeline runs in window (is the scheduled job still running?)" in lines
+
+
+def test_last_pass_within_the_stale_threshold_is_not_flagged(conn):
+    db.finish_run(conn, db.start_run(conn, "pass", started_at="2026-10-16T14:00:00Z"))
+    s = collect(conn, days=1, today=TODAY, now=datetime(2026, 10, 16, 14, 0, tzinfo=UTC) + STALE_AFTER)
+    assert "Last pass started 2026-10-16 10:00 ET" in format_stats(s).splitlines()
+
+
+def test_stale_last_pass_is_flagged_while_the_window_still_has_runs(conn):
+    # The schedule stopped Tuesday morning: Monday's passes keep the no-runs line quiet, so this is the only warning.
+    db.finish_run(conn, db.start_run(conn, "pass", started_at="2026-10-13T14:05:00Z"))
+    s = collect(conn, days=7, today=TODAY, now=datetime(2026, 10, 14, 16, 5, tzinfo=UTC))
+    lines = format_stats(s).splitlines()
+    assert s.runs == 1
+    assert ("Last pass started 2026-10-13 10:05 ET, 26 hours ago; if that isn't a weekend or holiday, check that "
+            "the scheduled job is still running") in lines
+    assert not any(ln.startswith("No pipeline runs") for ln in lines)
+
+
+def test_stale_last_pass_switches_to_days_past_two_days(conn):
+    db.finish_run(conn, db.start_run(conn, "pass", started_at="2026-10-13T14:00:00Z"))
+    s = collect(conn, days=7, today=TODAY, now=datetime(2026, 10, 16, 14, 0, tzinfo=UTC))
+    lines = format_stats(s).splitlines()
+    assert any(ln.startswith("Last pass started 2026-10-13 10:00 ET, 3 days ago;") for ln in lines)
+
+
+def test_no_pass_ever_gets_no_stale_hint(conn):
+    s = collect(conn, days=1, today=TODAY, now=datetime(2026, 10, 16, 14, 0, tzinfo=UTC))
+    assert "Last pass started never" in format_stats(s).splitlines()
 
 
 def test_no_runs_line_is_omitted_when_a_run_started_in_the_window(conn):

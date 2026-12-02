@@ -96,6 +96,8 @@ class Stats:
     unfinished_runs: int = 0
     # When the most recent pass started (any day, not just the window); None if no pass ever ran.
     last_pass_at: datetime | None = None
+    # When the stats were collected, to judge whether last_pass_at is stale; None skips the check.
+    now: datetime | None = None
     # Routed filings no digest has reported: those the default digest window still covers, and those it
     # has aged past, which the scheduled digest will never report. Counted only when collect() is given
     # the window, and like given_up, across all days rather than the stats window.
@@ -166,7 +168,7 @@ def collect(conn: sqlite3.Connection, days: int = 7, today: date | None = None, 
                  missing_index_days=int(runs["missing_days"]), outage_runs=int(runs["outages"]),
                  unfinished_runs=int(runs["unfinished"]), failed_runs=int(runs["failed"]),
                  last_error=last_error["error"] if last_error else None,
-                 last_pass_at=datetime.fromisoformat(last_pass["started_at"]) if last_pass else None,
+                 last_pass_at=datetime.fromisoformat(last_pass["started_at"]) if last_pass else None, now=now,
                  digest_window_hours=digest_window_hours, undigested=undigested, undigested_expired=expired,
                  truncated=truncated)
 
@@ -191,8 +193,7 @@ def format_stats(s: Stats) -> str:
     if s.cost_unknown:
         spend += f" (cost unknown for {s.cost_unknown:,} score(s))"
     lines.append(spend)
-    last = s.last_pass_at.astimezone(ET).strftime("%Y-%m-%d %H:%M ET") if s.last_pass_at else "never"
-    lines.append(f"Last pass started {last}")
+    lines.append(_last_pass_line(s))
     if not s.runs:
         lines.append("No pipeline runs in window (is the scheduled job still running?)")
     if s.failed_runs:
@@ -235,6 +236,18 @@ def format_stats(s: Stats) -> str:
                      "be reported (tape digest --hours N catches up)")
         lines.append(line)
     return "\n".join(lines)
+
+
+def _last_pass_line(s: Stats) -> str:
+    """When the last pass started, with its age and a hint once it is older than STALE_AFTER: a schedule that
+    stopped mid-week still has runs in the window, so the no-runs line alone can miss it for days."""
+    if s.last_pass_at is None:
+        return "Last pass started never"
+    line = f"Last pass started {s.last_pass_at.astimezone(ET):%Y-%m-%d %H:%M} ET"
+    if s.now is None or s.now - s.last_pass_at <= STALE_AFTER:
+        return line
+    return (f"{line}, {describe_age(s.now - s.last_pass_at)} ago; if that isn't a weekend or holiday, check that "
+            "the scheduled job is still running")
 
 
 def describe_age(age: timedelta) -> str:
