@@ -52,6 +52,11 @@ LAST_PASS_SQL = """
 SELECT started_at FROM runs WHERE kind = 'pass' ORDER BY julianday(started_at) DESC LIMIT 1
 """
 
+# Passes run every few minutes on weekdays and the nightly dashboard build follows the last one by about an hour,
+# so a longer gap since the last pass means the schedule stopped (or it's a weekend or holiday). Shared by
+# `tape stats` and the dashboard so both call the same pass stale.
+STALE_AFTER = timedelta(hours=2)
+
 
 @dataclass
 class DayStats:
@@ -230,6 +235,12 @@ def format_stats(s: Stats) -> str:
                      "be reported (tape digest --hours N catches up)")
         lines.append(line)
     return "\n".join(lines)
+
+
+def describe_age(age: timedelta) -> str:
+    """How long ago something happened, in whole hours up to two days and in days after that."""
+    hours = age.total_seconds() / 3600
+    return f"{hours:.0f} hours" if hours < 48 else f"{hours / 24:.0f} days"
 
 
 def _preview(error: str | None) -> str:

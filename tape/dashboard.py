@@ -13,14 +13,11 @@ from zoneinfo import ZoneInfo
 
 from tape.files import write_atomic
 from tape.fmt import fmt_metric
-from tape.stats import LAST_PASS_SQL
+from tape.stats import LAST_PASS_SQL, STALE_AFTER, describe_age
 
 log = logging.getLogger(__name__)
 ET = ZoneInfo("America/New_York")
 DAILY_DAYS = 14
-# Passes run every few minutes on weekdays and the nightly build follows the last one by about an hour, so a
-# longer gap before the page was built means the schedule stopped or the page was built outside it.
-STALE_AFTER = timedelta(hours=2)
 # The materiality buckets `tape evaluate` writes, in score order. The chart has a column for each.
 SCORE_BUCKETS = ("1", "2", "3", "4", "5")
 # Must keep the exact julianday(scored_at) expression so SQLite seeks on idx_scores_scored_jd.
@@ -246,9 +243,8 @@ def _last_pass_html(last: datetime | None, now: datetime) -> str:
     age = now - last
     if age <= STALE_AFTER:
         return f'<p class="muted">Last pipeline pass: {escape(when)}.</p>'
-    hours = age.total_seconds() / 3600
-    ago = f"{hours:.0f} hours" if hours < 48 else f"{hours / 24:.0f} days"
-    return (f'<p class="warn" role="status">Last pipeline pass: {escape(when)}, {ago} before this page was built. '
+    return (f'<p class="warn" role="status">Last pipeline pass: {escape(when)}, {describe_age(age)} before this '
+            'page was built. '
             'If that isn\'t a weekend or holiday, check that the scheduled job is still running.</p>')
 
 

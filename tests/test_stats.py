@@ -3,7 +3,7 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 
 from tape import db
-from tape.stats import LAST_ERROR_SQL, LAST_PASS_SQL, RUNS_SQL, SPEND_SQL, collect, format_stats
+from tape.stats import LAST_ERROR_SQL, LAST_PASS_SQL, RUNS_SQL, SPEND_SQL, collect, describe_age, format_stats
 from tests.conftest import make_filing, make_score
 
 TODAY = date(2026, 10, 16)
@@ -383,3 +383,14 @@ def test_a_run_still_in_progress_is_not_reported_as_unfinished(conn):
     s = collect(conn, days=1, today=TODAY, now=NOW)
     assert s.unfinished_runs == 0
     assert "never finished" not in format_stats(s)
+
+
+@pytest.mark.parametrize(("age", "text"), [
+    (timedelta(hours=2, minutes=1), "2 hours"),
+    (timedelta(hours=26), "26 hours"),
+    (timedelta(hours=47, minutes=59), "48 hours"),
+    (timedelta(hours=48), "2 days"),
+    (timedelta(days=4, hours=1), "4 days"),
+])
+def test_describe_age_switches_from_hours_to_days_at_two_days(age, text):
+    assert describe_age(age) == text
