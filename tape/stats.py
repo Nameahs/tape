@@ -97,6 +97,9 @@ class Stats:
     digest_window_hours: int | None = None
     undigested: int = 0
     undigested_expired: int = 0
+    # Filings in the window whose text came from a body or exhibit cut off at the download deadline or the size
+    # cap, so their scores may have missed what came after the cut.
+    truncated: int = 0
 
 
 def collect(conn: sqlite3.Connection, days: int = 7, today: date | None = None, *,
@@ -121,9 +124,10 @@ def collect(conn: sqlite3.Connection, days: int = 7, today: date | None = None, 
     end_utc = datetime.combine(today + timedelta(days=1), time(), ET).astimezone(UTC)
 
     buckets = {first + timedelta(days=i): DayStats(first + timedelta(days=i)) for i in range(days)}
+    truncated = 0
     rows = conn.execute(
         """
-        SELECT f.accepted_at, s.accession_no IS NOT NULL AS scored, s.cost_usd, b.route
+        SELECT f.accepted_at, f.truncated, s.accession_no IS NOT NULL AS scored, s.cost_usd, b.route
         FROM filings f LEFT JOIN scores s USING (accession_no) LEFT JOIN briefs b USING (accession_no)
         WHERE julianday(f.accepted_at) >= julianday(?) AND julianday(f.accepted_at) < julianday(?)
         """,
@@ -134,6 +138,7 @@ def collect(conn: sqlite3.Connection, days: int = 7, today: date | None = None, 
         if d is None:
             continue
         d.filings += 1
+        truncated += r["truncated"]
         d.scored += r["scored"]
         d.cost_usd += r["cost_usd"] or 0.0
         if r["route"] in d.routes:
@@ -157,7 +162,8 @@ def collect(conn: sqlite3.Connection, days: int = 7, today: date | None = None, 
                  unfinished_runs=int(runs["unfinished"]), failed_runs=int(runs["failed"]),
                  last_error=last_error["error"] if last_error else None,
                  last_pass_at=datetime.fromisoformat(last_pass["started_at"]) if last_pass else None,
-                 digest_window_hours=digest_window_hours, undigested=undigested, undigested_expired=expired)
+                 digest_window_hours=digest_window_hours, undigested=undigested, undigested_expired=expired,
+                 truncated=truncated)
 
 
 def format_stats(s: Stats) -> str:
@@ -211,6 +217,11 @@ def format_stats(s: Stats) -> str:
         lines.append(
             f"Gave up fetching {s.fetch_given_up:,} filing(s) after {db.MAX_FETCH_ATTEMPTS} failed attempts "
             "(tape retry lists them; tape retry --fetch retries them)"
+        )
+    if s.truncated:
+        lines.append(
+            f"{s.truncated:,} filing(s) in window have text from a cut-off document (EDGAR too slow or the document "
+            "over the size cap; filings.truncated marks them)"
         )
     if s.undigested or s.undigested_expired:
         line = f"{s.undigested + s.undigested_expired:,} routed filing(s) not yet in a digest"
