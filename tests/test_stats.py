@@ -9,8 +9,9 @@ from tests.conftest import make_filing, make_score
 TODAY = date(2026, 10, 16)
 
 
-def _add(conn, n, accepted_at, *, score=None, route=None, cost=None, scored_at="2026-10-16T12:00:00Z"):
-    f = make_filing(n, accepted_at=accepted_at)
+def _add(conn, n, accepted_at, *, score=None, route=None, cost=None, scored_at="2026-10-16T12:00:00Z",
+         truncated=False):
+    f = make_filing(n, accepted_at=accepted_at, truncated=truncated)
     db.upsert_filing(conn, f)
     if score is not None:
         db.upsert_score(conn, make_score(f.accession_no, score, cost_usd=cost))
@@ -104,6 +105,22 @@ def test_format_stats_totals_each_route_across_days(conn):
         end = header.index(col) + len(col)
         assert total[:end].rstrip().endswith(value)
         assert lines[2][:end].rstrip()[-1].isdigit()
+
+
+def test_counts_filings_with_text_from_a_cut_off_document_in_the_window(conn):
+    _add(conn, 1, "2026-10-16T10:30:00-04:00", score=3.0, truncated=True)
+    _add(conn, 2, "2026-10-15T16:05:00-04:00", truncated=True)
+    _add(conn, 3, "2026-10-16T11:00:00-04:00", score=2.0)
+    _add(conn, 4, "2026-10-01T10:00:00-04:00", truncated=True)  # before the window
+
+    s = collect(conn, days=2, today=TODAY)
+    assert s.truncated == 2
+    assert "2 filing(s) in window have text from a cut-off document" in format_stats(s)
+
+
+def test_format_stats_omits_cut_off_line_when_nothing_was_cut(conn):
+    _add(conn, 1, "2026-10-16T10:30:00-04:00", score=3.0)
+    assert "cut-off" not in format_stats(collect(conn, days=2, today=TODAY))
 
 
 def test_counts_filings_scoring_gave_up_on(conn):

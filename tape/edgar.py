@@ -112,13 +112,20 @@ def is_outage(exc: Exception) -> bool:
     return isinstance(exc, httpx.TransportError)
 
 
-# The response extension Edgar.get sets on a body it cut off at REQUEST_DEADLINE under keep_partial.
+# The response extensions Edgar.get sets on a body it cut off at REQUEST_DEADLINE under keep_partial, and on
+# one it cut off at max_bytes.
 _PARTIAL = "tape_partial"
+_OVERSIZED = "tape_oversized"
 
 
 def is_partial(resp: httpx.Response) -> bool:
     """Whether `resp` holds only the part of its body that arrived before REQUEST_DEADLINE."""
     return bool(resp.extensions.get(_PARTIAL))
+
+
+def is_cut_off(resp: httpx.Response) -> bool:
+    """Whether `resp` holds only the start of its body: cut at REQUEST_DEADLINE or at max_bytes."""
+    return is_partial(resp) or bool(resp.extensions.get(_OVERSIZED))
 
 
 class DeadlineExceeded(httpx.ReadTimeout):
@@ -246,8 +253,13 @@ class Edgar:
         # The body is already decoded, so drop the headers that describe the wire form.
         headers = [(k, v) for k, v in resp.headers.multi_items()
                    if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")]
+        extensions = {}
+        if partial:
+            extensions[_PARTIAL] = True
+        if truncated and max_bytes is not None:
+            extensions[_OVERSIZED] = True
         return httpx.Response(resp.status_code, headers=headers, content=bytes(body), request=resp.request,
-                              extensions={_PARTIAL: True} if partial else None)
+                              extensions=extensions or None)
 
     # Discovery ---------------------------------------------------------------------------
 
@@ -341,7 +353,7 @@ class Edgar:
         main_resp = self.get(index.main_url, MAX_DOCUMENT_BYTES,
                              keep_partial=bool(index.exhibit_url)) if index.main_url else None
         main_html = decode_document(main_resp) if main_resp is not None else ""
-        exhibit_text = self._exhibit_text(index.exhibit_url) if index.exhibit_url else None
+        exhibit_text, exhibit_cut = self._exhibit_text(index.exhibit_url) if index.exhibit_url else (None, False)
         if main_resp is not None and is_partial(main_resp) and not (exhibit_text or "").strip():
             # The exhibit is only images, so the cut-off body would be scored alone after all.
             raise DeadlineExceeded(f"{index.main_url} took longer than {REQUEST_DEADLINE:.0f}s to download and "
@@ -364,18 +376,20 @@ class Edgar:
             items=tuple(index.items or _body_items(main_text)),
             ticker=self.ticker_for(ref.cik),
             clean_text=text,
+            truncated=exhibit_cut or (main_resp is not None and is_cut_off(main_resp)),
         )
 
-    def _exhibit_text(self, url: str) -> str | None:
-        """The exhibit's text. An exhibit still downloading at REQUEST_DEADLINE is kept as far as it got,
-        since only its start reaches the state text, unless that is too little to score."""
+    def _exhibit_text(self, url: str) -> tuple[str | None, bool]:
+        """The exhibit's text, and whether it was cut off. An exhibit still downloading at REQUEST_DEADLINE
+        is kept as far as it got, since only its start reaches the state text, unless that is too little to
+        score."""
         resp = self.get(url, MAX_DOCUMENT_BYTES, keep_partial=True)
         html = decode_document(resp)
         text = html_to_text(html) if html else None
         if is_partial(resp) and len((text or "").strip()) < MIN_PARTIAL_EXHIBIT_CHARS:
             raise DeadlineExceeded(f"{url} took longer than {REQUEST_DEADLINE:.0f}s to download and yielded "
                                    f"under {MIN_PARTIAL_EXHIBIT_CHARS} characters before it", request=resp.request)
-        return text
+        return text, is_cut_off(resp)
 
 
 def _body_items(main_text: str) -> list[str]:

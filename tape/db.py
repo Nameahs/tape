@@ -172,6 +172,12 @@ MIGRATIONS: list[str] = [
     """
     CREATE INDEX idx_runs_started_jd ON runs(julianday(started_at));
     """,
+    # 14: whether the filing's text came from a document cut off at the download deadline or the size cap. The
+    # cut was only in a log line, which rotates on Agent37, so there was no way to find the filings whose score
+    # may have missed the part that mattered, or to see how often EDGAR is slow enough for it to happen.
+    """
+    ALTER TABLE filings ADD COLUMN truncated INTEGER NOT NULL DEFAULT 0;
+    """,
 ]
 
 # Failed scoring attempts before a filing is left out of unscored(). Few enough that a filing Jev always
@@ -197,6 +203,9 @@ class Filing:
     items: tuple[str, ...] = ()
     ticker: str | None = None
     clean_text: str | None = None
+    # Whether the body or exhibit was cut off (at edgar.REQUEST_DEADLINE or edgar.MAX_DOCUMENT_BYTES) before
+    # clean_text was made from it, so the score may have missed what came after the cut.
+    truncated: bool = False
 
 
 @dataclass(frozen=True)
@@ -304,14 +313,17 @@ def has_filings(conn: sqlite3.Connection) -> bool:
 def upsert_filing(conn: sqlite3.Connection, f: Filing) -> None:
     conn.execute(
         """
-        INSERT INTO filings (accession_no, cik, ticker, company, form, items, accepted_at, url, clean_text)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO filings (accession_no, cik, ticker, company, form, items, accepted_at, url, clean_text,
+                             truncated)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(accession_no) DO UPDATE SET
             ticker = COALESCE(excluded.ticker, filings.ticker),
-            clean_text = COALESCE(excluded.clean_text, filings.clean_text)
+            clean_text = COALESCE(excluded.clean_text, filings.clean_text),
+            -- the flag describes whichever text is kept
+            truncated = CASE WHEN excluded.clean_text IS NULL THEN filings.truncated ELSE excluded.truncated END
         """,
         (f.accession_no, f.cik, f.ticker, f.company, f.form, ",".join(f.items), f.accepted_at, f.url,
-         f.clean_text),
+         f.clean_text, int(f.truncated)),
     )
 
 

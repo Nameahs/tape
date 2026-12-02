@@ -25,6 +25,7 @@ from tape.edgar import (
     NotAnIndexPageError,
     Throttle,
     decode_document,
+    is_cut_off,
     is_outage,
     is_partial,
     parse_feed,
@@ -182,6 +183,7 @@ def test_end_to_end_fetch_sends_user_agent():
     assert filing.ticker == "EXMP"  # first listing wins over the preferred share
     assert filing.items == ("5.02", "9.01")
     assert "interim Chief Executive Officer" in filing.clean_text
+    assert not filing.truncated
     assert all(c.request.headers["User-Agent"] == "Tape test test@example.com" for c in respx.calls)
 
 
@@ -842,6 +844,7 @@ def test_get_with_max_bytes_stops_reading_past_the_cap(caplog):
     resp = Edgar("ua", per_second=1000).get(DOC, max_bytes=10_000)
     assert len(resp.content) == 10_000
     assert resp.content.startswith(b"<p>xxx")
+    assert is_cut_off(resp) and not is_partial(resp)
     assert len(served) < 20  # stopped soon after the cap rather than draining the body
     assert DOC in caplog.text and "10000" in caplog.text
 
@@ -852,6 +855,7 @@ def test_get_with_max_bytes_leaves_a_smaller_body_alone(caplog):
     respx.get(DOC).respond(200, content=body, headers={"content-type": "text/html; charset=utf-8"})
     resp = Edgar("ua", per_second=1000).get(DOC, max_bytes=len(body))
     assert resp.content == body
+    assert not is_cut_off(resp)
     assert resp.charset_encoding == "utf-8"
     assert "larger than" not in caplog.text
 
@@ -889,10 +893,22 @@ def test_fetch_scores_the_start_of_an_oversized_exhibit(monkeypatch, caplog):
     exhibit = "<html><body><p>Record quarterly revenue.</p>" + "<p>Appendix table row.</p>" * 5000 + "</body></html>"
     respx.get(DOC).respond(200, text=exhibit)
     ref = FilingRef("0000000001-26-000101", "0000000001", "Example Corp", "8-K", INDEX)
-    text = Edgar("ua", per_second=1000).fetch(ref, max_chars=100_000).clean_text
-    assert "Record quarterly revenue." in text
-    assert text.count("Appendix table row.") < 100
+    filing = Edgar("ua", per_second=1000).fetch(ref, max_chars=100_000)
+    assert "Record quarterly revenue." in filing.clean_text
+    assert filing.clean_text.count("Appendix table row.") < 100
+    assert filing.truncated
     assert f"{DOC} is larger than 2000 bytes" in caplog.text
+
+
+@respx.mock
+def test_fetch_flags_a_filing_whose_body_was_over_the_size_cap(monkeypatch):
+    monkeypatch.setattr("tape.edgar.MAX_DOCUMENT_BYTES", 2_000)
+    _mock_filing(respx)
+    respx.get(DOC).respond(200, text="<html><body><p>Record quarterly revenue.</p></body></html>")
+    body = "<html><body><p>Item 2.02 Results of Operations</p>" + "<p>Cover page text.</p>" * 500 + "</body></html>"
+    respx.get(f"{FOLDER}/exmp-20261013.htm").respond(200, text=body)
+    ref = FilingRef("0000000001-26-000101", "0000000001", "Example Corp", "8-K", INDEX)
+    assert Edgar("ua", per_second=1000).fetch(ref, max_chars=100_000).truncated
 
 
 @respx.mock
@@ -1112,6 +1128,7 @@ def test_fetch_scores_what_arrived_of_an_exhibit_that_trickles_past_the_deadline
     assert "interim Chief Executive Officer" in filing.clean_text  # the body is kept
     assert "Record quarterly revenue." in filing.clean_text
     assert 0 < filing.clean_text.count("Appendix table row.") <= 6
+    assert filing.truncated
     assert route.call_count == 1
     assert f"{DOC} was still downloading" in caplog.text
 
@@ -1153,6 +1170,7 @@ def test_fetch_keeps_a_body_cut_off_at_the_deadline_when_the_exhibit_arrived(mon
     assert "Item 5.02 Departure of Directors" in filing.clean_text  # what arrived of the body
     assert 0 < filing.clean_text.count("Appendix table row.") <= 6
     assert "withdrew its full-year guidance" in filing.clean_text  # the exhibit, in full
+    assert filing.truncated
     assert route.call_count == 1  # one deadline, not DEADLINE_ATTEMPTS of them
     assert f"{BODY} was still downloading" in caplog.text
 
