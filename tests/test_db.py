@@ -43,6 +43,32 @@ def test_upsert_keeps_existing_text_when_new_is_missing(conn):
     assert row["clean_text"] and row["ticker"] == "EXMP"
 
 
+def test_upsert_stores_whether_the_text_was_cut_off(conn):
+    db.upsert_filing(conn, make_filing(1))
+    db.upsert_filing(conn, make_filing(2, truncated=True))
+    rows = conn.execute("SELECT truncated FROM filings ORDER BY accession_no").fetchall()
+    assert [r["truncated"] for r in rows] == [0, 1]
+
+
+def test_upsert_keeps_the_cut_off_flag_with_the_text_it_describes(conn):
+    db.upsert_filing(conn, make_filing(truncated=True))
+    db.upsert_filing(conn, make_filing(clean_text=None))  # no new text, so the stored text is still the cut one
+    assert conn.execute("SELECT truncated FROM filings").fetchone()[0] == 1
+    db.upsert_filing(conn, make_filing(clean_text="The full release."))
+    assert conn.execute("SELECT truncated FROM filings").fetchone()[0] == 0
+
+
+def test_migration_marks_existing_filings_as_not_cut_off(tmp_path):
+    path = tmp_path / "old.db"
+    with closing(db.connect(path)) as conn:
+        db.upsert_filing(conn, make_filing())
+        conn.commit()
+    with closing(sqlite3.connect(path)) as old:
+        old.executescript(f"ALTER TABLE filings DROP COLUMN truncated; PRAGMA user_version = {len(db.MIGRATIONS) - 1};")
+    with closing(db.connect(path)) as conn:
+        assert conn.execute("SELECT truncated FROM filings").fetchone()[0] == 0
+
+
 def test_known_accessions(conn):
     db.upsert_filing(conn, make_filing(1))
     assert db.known_accessions(conn, [make_filing(1).accession_no, "nope"]) == {make_filing(1).accession_no}
@@ -306,7 +332,8 @@ def test_migration_leaves_existing_routes_unreported(tmp_path):
     with closing(sqlite3.connect(path)) as old:
         # What a store at version 11 looked like: briefs without digested_at, and no later migrations.
         old.executescript(
-            "DROP INDEX idx_runs_started_jd; ALTER TABLE briefs DROP COLUMN digested_at; PRAGMA user_version = 11;"
+            "ALTER TABLE filings DROP COLUMN truncated; DROP INDEX idx_runs_started_jd; "
+            "ALTER TABLE briefs DROP COLUMN digested_at; PRAGMA user_version = 11;"
         )
     with closing(db.connect(path)) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS)
