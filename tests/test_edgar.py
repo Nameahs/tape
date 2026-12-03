@@ -183,7 +183,7 @@ def test_end_to_end_fetch_sends_user_agent():
     assert filing.ticker == "EXMP"  # first listing wins over the preferred share
     assert filing.items == ("5.02", "9.01")
     assert "interim Chief Executive Officer" in filing.clean_text
-    assert not filing.truncated
+    assert not filing.truncated and not filing.cut_at_deadline
     assert all(c.request.headers["User-Agent"] == "Tape test test@example.com" for c in respx.calls)
 
 
@@ -909,6 +909,7 @@ def test_fetch_scores_the_start_of_an_oversized_exhibit(monkeypatch, caplog):
     assert "Record quarterly revenue." in filing.clean_text
     assert filing.clean_text.count("Appendix table row.") < 100
     assert filing.truncated
+    assert not filing.cut_at_deadline  # a size cut comes out the same on every fetch
     assert f"{DOC} is larger than 2000 bytes" in caplog.text
 
 
@@ -920,7 +921,8 @@ def test_fetch_flags_a_filing_whose_body_was_over_the_size_cap(monkeypatch):
     body = "<html><body><p>Item 2.02 Results of Operations</p>" + "<p>Cover page text.</p>" * 500 + "</body></html>"
     respx.get(f"{FOLDER}/exmp-20261013.htm").respond(200, text=body)
     ref = FilingRef("0000000001-26-000101", "0000000001", "Example Corp", "8-K", INDEX)
-    assert Edgar("ua", per_second=1000).fetch(ref, max_chars=100_000).truncated
+    filing = Edgar("ua", per_second=1000).fetch(ref, max_chars=100_000)
+    assert filing.truncated and not filing.cut_at_deadline
 
 
 @respx.mock
@@ -1140,7 +1142,7 @@ def test_fetch_scores_what_arrived_of_an_exhibit_that_trickles_past_the_deadline
     assert "interim Chief Executive Officer" in filing.clean_text  # the body is kept
     assert "Record quarterly revenue." in filing.clean_text
     assert 0 < filing.clean_text.count("Appendix table row.") <= 6
-    assert filing.truncated
+    assert filing.truncated and filing.cut_at_deadline
     assert route.call_count == 1
     assert f"{DOC} was still downloading" in caplog.text
 
@@ -1182,7 +1184,7 @@ def test_fetch_keeps_a_body_cut_off_at_the_deadline_when_the_exhibit_arrived(mon
     assert "Item 5.02 Departure of Directors" in filing.clean_text  # what arrived of the body
     assert 0 < filing.clean_text.count("Appendix table row.") <= 6
     assert "withdrew its full-year guidance" in filing.clean_text  # the exhibit, in full
-    assert filing.truncated
+    assert filing.truncated and filing.cut_at_deadline
     assert route.call_count == 1  # one deadline, not DEADLINE_ATTEMPTS of them
     assert f"{BODY} was still downloading" in caplog.text
 

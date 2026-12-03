@@ -178,6 +178,13 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE filings ADD COLUMN truncated INTEGER NOT NULL DEFAULT 0;
     """,
+    # 15: whether that cut was at the download deadline, as opposed to the size cap. A size cut comes out the
+    # same on every fetch, but EDGAR serves a deadline cut in full once it is less busy, so only those are worth
+    # fetching again (`tape retry --truncated`). Filings flagged before this are left at 0: which cut they had
+    # was never recorded.
+    """
+    ALTER TABLE filings ADD COLUMN cut_at_deadline INTEGER NOT NULL DEFAULT 0;
+    """,
 ]
 
 # Failed scoring attempts before a filing is left out of unscored(). Few enough that a filing Jev always
@@ -206,6 +213,8 @@ class Filing:
     # Whether the body or exhibit was cut off (at edgar.REQUEST_DEADLINE or edgar.MAX_DOCUMENT_BYTES) before
     # clean_text was made from it, so the score may have missed what came after the cut.
     truncated: bool = False
+    # Whether that cut was at edgar.REQUEST_DEADLINE, so a later fetch may get the whole document.
+    cut_at_deadline: bool = False
 
 
 @dataclass(frozen=True)
@@ -314,16 +323,18 @@ def upsert_filing(conn: sqlite3.Connection, f: Filing) -> None:
     conn.execute(
         """
         INSERT INTO filings (accession_no, cik, ticker, company, form, items, accepted_at, url, clean_text,
-                             truncated)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                             truncated, cut_at_deadline)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(accession_no) DO UPDATE SET
             ticker = COALESCE(excluded.ticker, filings.ticker),
             clean_text = COALESCE(excluded.clean_text, filings.clean_text),
             -- the flag describes whichever text is kept
-            truncated = CASE WHEN excluded.clean_text IS NULL THEN filings.truncated ELSE excluded.truncated END
+            truncated = CASE WHEN excluded.clean_text IS NULL THEN filings.truncated ELSE excluded.truncated END,
+            cut_at_deadline = CASE WHEN excluded.clean_text IS NULL THEN filings.cut_at_deadline
+                                   ELSE excluded.cut_at_deadline END
         """,
         (f.accession_no, f.cik, f.ticker, f.company, f.form, ",".join(f.items), f.accepted_at, f.url,
-         f.clean_text, int(f.truncated)),
+         f.clean_text, int(f.truncated), int(f.cut_at_deadline)),
     )
 
 

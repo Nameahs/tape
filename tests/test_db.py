@@ -64,9 +64,38 @@ def test_migration_marks_existing_filings_as_not_cut_off(tmp_path):
         db.upsert_filing(conn, make_filing())
         conn.commit()
     with closing(sqlite3.connect(path)) as old:
-        old.executescript(f"ALTER TABLE filings DROP COLUMN truncated; PRAGMA user_version = {len(db.MIGRATIONS) - 1};")
+        old.executescript("ALTER TABLE filings DROP COLUMN cut_at_deadline; ALTER TABLE filings DROP COLUMN truncated; "
+                          f"PRAGMA user_version = {len(db.MIGRATIONS) - 2};")
     with closing(db.connect(path)) as conn:
         assert conn.execute("SELECT truncated FROM filings").fetchone()[0] == 0
+
+
+def test_upsert_stores_whether_the_cut_was_at_the_deadline(conn):
+    db.upsert_filing(conn, make_filing(1, truncated=True))
+    db.upsert_filing(conn, make_filing(2, truncated=True, cut_at_deadline=True))
+    rows = conn.execute("SELECT cut_at_deadline FROM filings ORDER BY accession_no").fetchall()
+    assert [r["cut_at_deadline"] for r in rows] == [0, 1]
+
+
+def test_upsert_keeps_the_deadline_flag_with_the_text_it_describes(conn):
+    db.upsert_filing(conn, make_filing(truncated=True, cut_at_deadline=True))
+    db.upsert_filing(conn, make_filing(clean_text=None))
+    assert conn.execute("SELECT cut_at_deadline FROM filings").fetchone()[0] == 1
+    db.upsert_filing(conn, make_filing(clean_text="The full release."))
+    assert conn.execute("SELECT cut_at_deadline FROM filings").fetchone()[0] == 0
+
+
+def test_migration_leaves_filings_cut_before_it_unknown(tmp_path):
+    path = tmp_path / "old.db"
+    with closing(db.connect(path)) as conn:
+        db.upsert_filing(conn, make_filing(truncated=True, cut_at_deadline=True))
+        conn.commit()
+    with closing(sqlite3.connect(path)) as old:
+        old.executescript("ALTER TABLE filings DROP COLUMN cut_at_deadline; "
+                          f"PRAGMA user_version = {len(db.MIGRATIONS) - 1};")
+    with closing(db.connect(path)) as conn:
+        row = conn.execute("SELECT truncated, cut_at_deadline FROM filings").fetchone()
+        assert (row["truncated"], row["cut_at_deadline"]) == (1, 0)
 
 
 def test_known_accessions(conn):
@@ -332,7 +361,8 @@ def test_migration_leaves_existing_routes_unreported(tmp_path):
     with closing(sqlite3.connect(path)) as old:
         # What a store at version 11 looked like: briefs without digested_at, and no later migrations.
         old.executescript(
-            "ALTER TABLE filings DROP COLUMN truncated; DROP INDEX idx_runs_started_jd; "
+            "ALTER TABLE filings DROP COLUMN cut_at_deadline; ALTER TABLE filings DROP COLUMN truncated; "
+            "DROP INDEX idx_runs_started_jd; "
             "ALTER TABLE briefs DROP COLUMN digested_at; PRAGMA user_version = 11;"
         )
     with closing(db.connect(path)) as conn:
