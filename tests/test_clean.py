@@ -20,6 +20,34 @@ def test_items_in():
     assert items_in(text) == ["5.02", "9.01"]
 
 
+@pytest.mark.parametrize("heading, expected", [
+    ("Items 2.02 and 7.01 Results of Operations and Financial Condition; Regulation FD Disclosure",
+     ["2.02", "7.01"]),
+    ("Items 2.02, 7.01 and 9.01 Results of Operations", ["2.02", "7.01", "9.01"]),
+    ("ITEMS 2.02, 7.01, AND 9.01 RESULTS OF OPERATIONS", ["2.02", "7.01", "9.01"]),
+    ("Item 2.02 and 9.01 Results of Operations and Financial Condition", ["2.02", "9.01"]),
+    ("Item 5.02 & 5.07 Departure of Directors; Submission of Matters to a Vote", ["5.02", "5.07"]),
+    ("Item 2.02 and Item 7.01 Results of Operations", ["2.02", "7.01"]),
+])
+def test_items_in_reads_every_number_in_a_combined_heading(heading, expected):
+    assert items_in(heading) == expected
+
+
+def test_items_in_stops_at_the_heading_title():
+    # A number in the title text after the run of items is not an item.
+    assert items_in("Items 7.01 and Regulation FD 2.02 Disclosure") == ["7.01"]
+
+
+def test_items_in_keeps_first_appearance_order_without_duplicates():
+    text = "Items 7.01 and 2.02 Regulation FD\nbody\nItem 2.02 Results\nItem 9.01 Exhibits"
+    assert items_in(text) == ["7.01", "2.02", "9.01"]
+
+
+def test_items_in_ignores_an_item_mentioned_mid_sentence():
+    text = "Item 8.01 Other Events\nAs disclosed under item 1.01 and 2.03 of our prior report, the loan closed."
+    assert items_in(text) == ["8.01"]
+
+
 def test_drop_boilerplate_cuts_signatures():
     text = drop_boilerplate(html_to_text((FIX / "main_8k.htm").read_text()))
     assert "SIGNATURES" not in text
