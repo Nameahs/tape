@@ -274,19 +274,31 @@ def format_given_up(score_rows, fetch_rows) -> str:
     return "\n".join(lines)
 
 
+def format_cut(rows) -> list[str]:
+    return [f"cut    {r['accession_no']}  accepted {r['accepted_at']}  text cut off at the download deadline"
+            for r in rows]
+
+
 def cmd_retry(args, settings, conn) -> int:
-    """List the filings scoring or fetching gave up on, or with --score/--fetch put them back in the queue.
-    Only the store changes: the next `tape run` (or backfill, for fetches) does the actual retrying.
+    """List the filings scoring or fetching gave up on, and those stored from a document cut off at the download
+    deadline. --score/--fetch put given-up filings back in the queue (only the store changes: the next `tape run`,
+    or backfill for fetches, does the actual retrying); --truncated fetches the cut ones again now.
     """
-    if not (args.score or args.fetch):
+    since = (datetime.now(UTC) - timedelta(days=args.days)).isoformat()
+    only = None if args.accession is None else [args.accession]
+    if not (args.score or args.fetch or args.truncated):
         score_rows = [r for r in db.given_up(conn) if args.accession in (None, r["accession_no"])]
-        fetch_rows = db.fetch_given_up(conn, None if args.accession is None else [args.accession])
-        if args.accession is not None and not (score_rows or fetch_rows):
+        fetch_rows = db.fetch_given_up(conn, only)
+        cut_rows = db.cut_at_deadline_since(conn, since, only)
+        if args.accession is not None and not (score_rows or fetch_rows or cut_rows):
             # "nothing given up" would read as a clean store; other filings may well be given up.
             print(f"error: {args.accession} is not a given-up filing", file=sys.stderr)
             return 1
-        print(format_given_up(score_rows, fetch_rows))
+        lines = [format_given_up(score_rows, fetch_rows)] if score_rows or fetch_rows or not cut_rows else []
+        print("\n".join(lines + format_cut(cut_rows)))
         return 0
+    if args.truncated:
+        return _retry_truncated(args, settings, conn, since, only)
     with db.transaction(conn):
         scores = db.retry_given_up(conn, args.accession) if args.score else 0
         fetches = db.retry_fetch_given_up(conn, args.accession) if args.fetch else 0
@@ -296,6 +308,49 @@ def cmd_retry(args, settings, conn) -> int:
         return 1
     parts = [f"{scores} to score" if args.score else "", f"{fetches} to fetch" if args.fetch else ""]
     print(f"cleared {', '.join(p for p in parts if p)}; the next pass retries them")
+    return 0
+
+
+def _retry_truncated(args, settings, conn, since: str, only: list[str] | None) -> int:
+    """`tape retry --truncated`, which (unlike clearing failures) changes text and scores a pass may be reading,
+    so it takes the pipeline lock itself. --score/--fetch alongside it are applied first, under the same lock.
+    """
+    import httpx
+
+    from tape.edgar import EdgarBlockedError
+    from tape.lock import PipelineBusy, pipeline_lock
+    from tape.pipeline import refetch_cut
+
+    try:
+        with pipeline_lock(settings.db_path):
+            with db.transaction(conn):
+                scores = db.retry_given_up(conn, args.accession) if args.score else 0
+                fetches = db.retry_fetch_given_up(conn, args.accession) if args.fetch else 0
+            rows = db.cut_at_deadline_since(conn, since, only)
+            if args.accession is not None and not (rows or scores or fetches):
+                print(f"error: {args.accession} is not a given-up or deadline-cut filing; nothing done",
+                      file=sys.stderr)
+                return 1
+            if args.score or args.fetch:
+                parts = [f"{scores} to score" if args.score else "", f"{fetches} to fetch" if args.fetch else ""]
+                print(f"cleared {', '.join(p for p in parts if p)}; the next pass retries them")
+            report = refetch_cut(conn, _edgar(settings), settings, rows) if rows else None
+    except PipelineBusy:
+        print("another tape run or backfill is in progress; nothing re-fetched; try again when it finishes",
+              file=sys.stderr)
+        return 1
+    except EdgarBlockedError as e:
+        return _edgar_blocked(e)
+    except httpx.HTTPError as e:
+        return _edgar_failed(e)
+    if report is None:
+        print(f"no deadline-cut filings in the last {args.days} days")
+        return 0
+    line = f"fetched {report.full} in full (the next pass scores them again); {report.cut_again} cut off again"
+    line += f", {report.failed} failed"
+    if report.left:
+        line += f", {report.left} not tried (EDGAR looks to be down)"
+    print(line)
     return 0
 
 
@@ -433,6 +488,11 @@ def build_parser() -> argparse.ArgumentParser:
     rt = sub.add_parser("retry", help="list filings Tape gave up on, or clear them to be retried")
     rt.add_argument("--score", action="store_true", help="clear filings scoring gave up on")
     rt.add_argument("--fetch", action="store_true", help="clear filings fetching gave up on")
+    rt.add_argument("--truncated", action="store_true",
+                    help="fetch again the filings stored from a document cut off at the download deadline; one "
+                         "that comes back whole is scored again by the next pass, unless it was already reported")
+    rt.add_argument("--days", type=_days, default=7,
+                    help="how far back to look for deadline-cut filings, by acceptance time (default 7)")
     rt.add_argument("--accession", type=_accession, help="only this accession number")
     rt.set_defaults(fn=cmd_retry)
     e = sub.add_parser("evaluate", help="pull prices, compute abnormal returns, compare to baselines")
