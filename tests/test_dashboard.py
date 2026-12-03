@@ -386,6 +386,13 @@ def test_header_warns_when_the_last_pass_is_stale(conn):
             "was built.") in html
 
 
+def test_page_built_on_a_weekend_does_not_warn_about_fridays_last_pass(conn):
+    db.finish_run(conn, db.start_run(conn, "pass", started_at="2026-10-09T23:55:00+00:00"))  # Fri 7:55 pm ET
+    html = build(conn, None, datetime(2026, 10, 11, 18, 0, tzinfo=UTC))  # Sunday afternoon
+    assert '<p class="muted">Last pipeline pass: 2026-10-09 19:55 ET.</p>' in html
+    assert 'class="warn"' not in html
+
+
 def test_stale_warning_counts_days_once_the_gap_is_long(conn):
     db.finish_run(conn, db.start_run(conn, "pass", started_at="2026-10-09T20:00:00+00:00"))
     assert "Last pipeline pass: 2026-10-09 16:00 ET, 4 days before this page was built." in build(conn, None, NOW)
