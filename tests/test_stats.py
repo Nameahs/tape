@@ -1,4 +1,5 @@
 from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -12,10 +13,13 @@ from tape.stats import (
     collect,
     describe_age,
     format_stats,
+    pass_is_stale,
+    scheduled_time_between,
 )
 from tests.conftest import make_filing, make_score
 
 TODAY = date(2026, 10, 16)
+ET = ZoneInfo("America/New_York")
 
 
 def _add(conn, n, accepted_at, *, score=None, route=None, cost=None, scored_at="2026-10-16T12:00:00Z",
@@ -433,3 +437,46 @@ def test_a_run_still_in_progress_is_not_reported_as_unfinished(conn):
 ])
 def test_describe_age_switches_from_hours_to_days_at_two_days(age, text):
     assert describe_age(age) == text
+
+
+def _et(*args):
+    return datetime(*args, tzinfo=ET)
+
+
+@pytest.mark.parametrize("last, now, stale", [
+    # Friday's last pass, read on Saturday or early Monday: no pass was due since.
+    (_et(2026, 10, 16, 19, 55), _et(2026, 10, 17, 12, 0), False),
+    (_et(2026, 10, 16, 19, 55), _et(2026, 10, 19, 6, 45), False),
+    # Read late on a weekday after the evening's last pass.
+    (_et(2026, 10, 21, 19, 55), _et(2026, 10, 21, 23, 0), False),
+    # Monday 10 am to Tuesday 11 am is a whole day of missed passes.
+    (_et(2026, 10, 19, 10, 0), _et(2026, 10, 20, 11, 0), True),
+    # Monday morning: 5 minutes on Friday plus 1:55 from 7:00 is exactly STALE_AFTER, a minute later is past it.
+    (_et(2026, 10, 16, 19, 55), _et(2026, 10, 19, 8, 55), False),
+    (_et(2026, 10, 16, 19, 55), _et(2026, 10, 19, 8, 56), True),
+    # Across the end of daylight saving time (Sunday Nov 1): the schedule follows ET wall clock.
+    (_et(2026, 10, 30, 19, 55), _et(2026, 11, 2, 8, 55), False),
+    (_et(2026, 10, 30, 19, 55), _et(2026, 11, 2, 8, 56), True),
+    # Mid-session, the plain threshold still applies.
+    (_et(2026, 10, 20, 10, 0), _et(2026, 10, 20, 12, 0), False),
+    (_et(2026, 10, 20, 10, 0), _et(2026, 10, 20, 12, 1), True),
+])
+def test_pass_is_stale_counts_only_scheduled_time(last, now, stale):
+    assert pass_is_stale(last.astimezone(UTC), now.astimezone(UTC)) is stale
+
+
+def test_scheduled_time_between_sums_weekday_sessions():
+    # Friday 7 pm to the next Tuesday 8 am: 1h Friday, 13h Monday, 1h Tuesday.
+    assert scheduled_time_between(_et(2026, 10, 16, 19, 0), _et(2026, 10, 20, 8, 0)) == timedelta(hours=15)
+
+
+def test_scheduled_time_between_stops_counting_past_the_limit():
+    # A pass from months ago only needs to be shown older than the limit, not measured exactly.
+    total = scheduled_time_between(_et(2026, 1, 5, 9, 0), _et(2026, 10, 20, 12, 0), limit=STALE_AFTER)
+    assert STALE_AFTER < total <= timedelta(hours=13)
+
+
+def test_friday_evening_pass_is_not_flagged_on_a_weekend(conn):
+    db.finish_run(conn, db.start_run(conn, "pass", started_at="2026-10-16T23:55:00Z"))  # 7:55 pm ET Friday
+    s = collect(conn, days=1, today=date(2026, 10, 18), now=datetime(2026, 10, 18, 16, 0, tzinfo=UTC))
+    assert "Last pass started 2026-10-16 19:55 ET" in format_stats(s).splitlines()

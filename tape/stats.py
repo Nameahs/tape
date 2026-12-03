@@ -53,9 +53,39 @@ SELECT started_at FROM runs WHERE kind = 'pass' ORDER BY julianday(started_at) D
 """
 
 # Passes run every few minutes on weekdays and the nightly dashboard build follows the last one by about an hour,
-# so a longer gap since the last pass means the schedule stopped (or it's a weekend or holiday). Shared by
-# `tape stats` and the dashboard so both call the same pass stale.
+# so more than this much scheduled time without a pass means the schedule stopped (or it's a holiday). Shared by
+# `tape stats` and the dashboard through pass_is_stale so both call the same pass stale.
 STALE_AFTER = timedelta(hours=2)
+
+# When the scheduled pass fires (deploy/agent37.md): every few minutes from 7:00 am to 8:00 pm ET, Monday to Friday.
+PASS_HOURS = (time(7, 0), time(20, 0))
+PASS_DAYS = range(5)
+
+
+def scheduled_time_between(start: datetime, end: datetime, *, limit: timedelta | None = None) -> timedelta:
+    """How much of [start, end] falls inside the pass schedule. With `limit`, stops counting once the total
+    passes it, so a pass from months ago costs a few days of arithmetic rather than one step per day."""
+    total = timedelta()
+    day = start.astimezone(ET).date()
+    last_day = end.astimezone(ET).date()
+    while day <= last_day:
+        if day.weekday() in PASS_DAYS:
+            open_at = datetime.combine(day, PASS_HOURS[0], tzinfo=ET)
+            close_at = datetime.combine(day, PASS_HOURS[1], tzinfo=ET)
+            overlap = min(end, close_at) - max(start, open_at)
+            if overlap > timedelta():
+                total += overlap
+            if limit is not None and total > limit:
+                break
+        day += timedelta(days=1)
+    return total
+
+
+def pass_is_stale(last_pass_at: datetime, now: datetime) -> bool:
+    """Whether the schedule should have run a pass more than STALE_AFTER ago and none has run since. Only time
+    inside the schedule counts, so Friday's last pass isn't stale on Saturday or before 9 am Monday; a holiday
+    still reads as stale, since the schedule doesn't know about them."""
+    return scheduled_time_between(last_pass_at, now, limit=STALE_AFTER) > STALE_AFTER
 
 
 @dataclass
@@ -239,12 +269,12 @@ def format_stats(s: Stats) -> str:
 
 
 def _last_pass_line(s: Stats) -> str:
-    """When the last pass started, with its age and a hint once it is older than STALE_AFTER: a schedule that
+    """When the last pass started, with its age and a hint once it is stale (pass_is_stale): a schedule that
     stopped mid-week still has runs in the window, so the no-runs line alone can miss it for days."""
     if s.last_pass_at is None:
         return "Last pass started never"
     line = f"Last pass started {s.last_pass_at.astimezone(ET):%Y-%m-%d %H:%M} ET"
-    if s.now is None or s.now - s.last_pass_at <= STALE_AFTER:
+    if s.now is None or not pass_is_stale(s.last_pass_at, s.now):
         return line
     return (f"{line}, {describe_age(s.now - s.last_pass_at)} ago; if that isn't a weekend or holiday, check that "
             "the scheduled job is still running")

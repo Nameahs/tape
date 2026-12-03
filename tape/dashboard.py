@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from tape.files import write_atomic
 from tape.fmt import fmt_metric
-from tape.stats import LAST_PASS_SQL, STALE_AFTER, describe_age
+from tape.stats import LAST_PASS_SQL, describe_age, pass_is_stale
 
 log = logging.getLogger(__name__)
 ET = ZoneInfo("America/New_York")
@@ -234,14 +234,14 @@ def _last_pass(conn: sqlite3.Connection) -> datetime | None:
 
 
 def _last_pass_html(last: datetime | None, now: datetime) -> str:
-    """The last pass time, as a warning when none has run or it is older than STALE_AFTER at build time:
+    """The last pass time, as a warning when none has run or it is stale at build time (pass_is_stale):
     without it an empty 24-hour section from a stopped schedule reads like a quiet day."""
     if last is None:
         return ('<p class="warn" role="status">No pipeline pass has run yet, so nothing below is live. '
                 'Check that the scheduled job is set up.</p>')
     when = f"{last.astimezone(ET):%Y-%m-%d %H:%M} ET"
     age = now - last
-    if age <= STALE_AFTER:
+    if not pass_is_stale(last, now):
         return f'<p class="muted">Last pipeline pass: {escape(when)}.</p>'
     return (f'<p class="warn" role="status">Last pipeline pass: {escape(when)}, {describe_age(age)} before this '
             'page was built. '
