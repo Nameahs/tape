@@ -1184,6 +1184,80 @@ def test_retry_needs_an_existing_store(tmp_path, monkeypatch, capsys):
     assert not path.exists()
 
 
+def _cut_store(path, days_ago=1):
+    """A store with one filing cut at the deadline, accepted `days_ago` days ago, at the fixture's index URL."""
+    from tests.test_edgar import INDEX
+
+    accepted = (datetime.now(UTC) - timedelta(days=days_ago)).isoformat(timespec="seconds")
+    f = make_filing(101, cik="0000000001", url=INDEX, accepted_at=accepted, clean_text="Cut-off release.",
+                    truncated=True, cut_at_deadline=True)
+    with closing(db.connect(path)) as conn, conn:
+        db.upsert_filing(conn, f)
+        db.upsert_score(conn, make_score(f.accession_no))
+        db.set_route(conn, f.accession_no, "log")
+    return f.accession_no, accepted
+
+
+def test_retry_lists_deadline_cut_filings(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    acc, accepted = _cut_store(path)
+    assert main(["retry"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        f"cut    {acc}  accepted {accepted}  text cut off at the download deadline"]
+    assert main(["retry", "--accession", acc]) == 0
+    assert capsys.readouterr().out.split()[:2] == ["cut", acc]
+
+
+def test_retry_lists_deadline_cut_filings_only_in_the_window(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    acc, _ = _cut_store(path, days_ago=10)
+    assert main(["retry"]) == 0
+    assert capsys.readouterr().out.strip() == "nothing given up"
+    assert main(["retry", "--days", "14"]) == 0
+    assert capsys.readouterr().out.split()[:2] == ["cut", acc]
+
+
+@respx.mock
+def test_retry_truncated_fetches_again_and_queues_for_scoring(tmp_path, monkeypatch, capsys):
+    from tests.test_edgar import _mock_filing
+
+    path = _edgar_env(tmp_path, monkeypatch)
+    acc, _ = _cut_store(path)
+    _mock_filing(respx)
+    assert main(["retry", "--truncated"]) == 0
+    assert capsys.readouterr().out.startswith("fetched 1 in full (the next pass scores them again); 0 cut off again")
+    with closing(db.connect(path)) as conn:
+        assert "interim Chief Executive Officer" in conn.execute("SELECT clean_text FROM filings").fetchone()[0]
+        assert [r["accession_no"] for r in db.unscored(conn)] == [acc]
+    assert main(["retry", "--truncated"]) == 0
+    assert capsys.readouterr().out.strip() == "no deadline-cut filings in the last 7 days"
+
+
+def test_retry_truncated_waits_for_a_running_pass(tmp_path, monkeypatch, capsys):
+    from tape.lock import pipeline_lock
+
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    monkeypatch.setenv("TAPE_USER_AGENT", "Tape test@example.com")
+    _cut_store(path)
+    with pipeline_lock(path):
+        assert main(["retry", "--truncated"]) == 1
+    assert "nothing re-fetched" in capsys.readouterr().err
+    with closing(db.connect(path)) as conn:
+        assert conn.execute("SELECT cut_at_deadline FROM filings").fetchone()[0] == 1
+
+
+def test_retry_truncated_unknown_accession_is_an_error(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    monkeypatch.setenv("TAPE_USER_AGENT", "Tape test@example.com")
+    _cut_store(path)
+    assert main(["retry", "--truncated", "--accession", "0000000000-00-000000"]) == 1
+    assert "is not a given-up or deadline-cut filing" in capsys.readouterr().err
+
+
 @respx.mock
 def test_digest_send_logs_why_telegram_refused(tmp_path, monkeypatch, caplog):
     path = tmp_path / "t.db"

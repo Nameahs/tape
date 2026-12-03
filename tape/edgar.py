@@ -353,7 +353,8 @@ class Edgar:
         main_resp = self.get(index.main_url, MAX_DOCUMENT_BYTES,
                              keep_partial=bool(index.exhibit_url)) if index.main_url else None
         main_html = decode_document(main_resp) if main_resp is not None else ""
-        exhibit_text, exhibit_cut = self._exhibit_text(index.exhibit_url) if index.exhibit_url else (None, False)
+        exhibit_text, exhibit_resp = self._exhibit_text(index.exhibit_url) if index.exhibit_url else (None, None)
+        cut = [r for r in (main_resp, exhibit_resp) if r is not None and is_cut_off(r)]
         if main_resp is not None and is_partial(main_resp) and not (exhibit_text or "").strip():
             # The exhibit is only images, so the cut-off body would be scored alone after all.
             raise DeadlineExceeded(f"{index.main_url} took longer than {REQUEST_DEADLINE:.0f}s to download and "
@@ -376,20 +377,21 @@ class Edgar:
             items=tuple(index.items or _body_items(main_text)),
             ticker=self.ticker_for(ref.cik),
             clean_text=text,
-            truncated=exhibit_cut or (main_resp is not None and is_cut_off(main_resp)),
+            truncated=bool(cut),
+            cut_at_deadline=any(is_partial(r) for r in cut),
         )
 
-    def _exhibit_text(self, url: str) -> tuple[str | None, bool]:
-        """The exhibit's text, and whether it was cut off. An exhibit still downloading at REQUEST_DEADLINE
-        is kept as far as it got, since only its start reaches the state text, unless that is too little to
-        score."""
+    def _exhibit_text(self, url: str) -> tuple[str | None, httpx.Response]:
+        """The exhibit's text, and the response it came from (see is_cut_off). An exhibit still downloading
+        at REQUEST_DEADLINE is kept as far as it got, since only its start reaches the state text, unless that
+        is too little to score."""
         resp = self.get(url, MAX_DOCUMENT_BYTES, keep_partial=True)
         html = decode_document(resp)
         text = html_to_text(html) if html else None
         if is_partial(resp) and len((text or "").strip()) < MIN_PARTIAL_EXHIBIT_CHARS:
             raise DeadlineExceeded(f"{url} took longer than {REQUEST_DEADLINE:.0f}s to download and yielded "
                                    f"under {MIN_PARTIAL_EXHIBIT_CHARS} characters before it", request=resp.request)
-        return text, is_cut_off(resp)
+        return text, resp
 
 
 def _body_items(main_text: str) -> list[str]:

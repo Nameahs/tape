@@ -452,3 +452,51 @@ def rescore_routes(conn: sqlite3.Connection, settings: Settings, *, dry_run: boo
     if not dry_run:
         conn.commit()
     return report
+
+
+@dataclass
+class RefetchReport:
+    """What `refetch_cut` did with the deadline-cut filings it was given."""
+
+    full: int = 0  # fetched past the cut, stored, and left for the next pass to score
+    cut_again: int = 0  # cut off at the deadline again, so the stored text and score stand
+    failed: int = 0  # the fetch failed; nothing changed
+    left: int = 0  # not tried, because EDGAR looked to be down
+
+
+def refetch_cut(conn: sqlite3.Connection, edgar: Edgar, settings: Settings,
+                rows: Iterable[sqlite3.Row]) -> RefetchReport:
+    """Fetch again the filings in `rows` (from db.cut_at_deadline_since), stored from a document cut off at
+    the download deadline. One that comes back whole replaces the stored text and loses its score and route,
+    so the next pass scores it from the whole document; anything else leaves the stored filing as it was.
+
+    Fetch failures don't count towards fetch_given_up: the filing is already stored. An EDGAR block is
+    raised, and FETCH_OUTAGE_STOP_AFTER outage failures in a row leave the rest for another try.
+    """
+    rows = list(rows)
+    report = RefetchReport()
+    outages_in_a_row = 0
+    for i, row in enumerate(rows):
+        ref = FilingRef(row["accession_no"], row["cik"], row["company"], row["form"], row["url"])
+        try:
+            filing = edgar.fetch(ref, settings.max_chars)
+        except EdgarBlockedError:
+            raise
+        except Exception as e:
+            report.failed += 1
+            log.warning("could not fetch %s again: %s", ref.accession_no, e)
+            outages_in_a_row = outages_in_a_row + 1 if is_edgar_outage(e) else 0
+            if outages_in_a_row >= FETCH_OUTAGE_STOP_AFTER:
+                report.left = len(rows) - i - 1
+                log.warning("EDGAR looks to be down; leaving %d filing(s) for another try", report.left)
+                break
+            continue
+        outages_in_a_row = 0
+        with db.transaction(conn):
+            replaced = db.replace_cut_text(conn, filing)
+        if replaced:
+            report.full += 1
+            log.info("fetched %s in full; it will be scored again", ref.accession_no)
+        else:
+            report.cut_again += 1
+    return report

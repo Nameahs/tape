@@ -31,6 +31,7 @@ tape digest --json       # the same filings as JSON, for the agent to send itsel
 tape digest --mark ACC.. # mark the filings the agent sent as reported
 tape stats [--days 7]    # filings, scores, routes and Jev spend per day, when the last pass started, plus EDGAR blocks, feed gaps, missing daily indexes, filings scored from a cut-off document and routed filings no digest has reported
 tape retry               # filings Tape gave up scoring or fetching; --score/--fetch clear them for the next pass
+tape retry --truncated   # fetch again filings cut off at the download deadline (last 7 days; --days N)
 tape backfill --days 90  # score past filings for the evaluation
 tape evaluate            # prices (last 30 days; --days N), abnormal returns, metrics
 tape reroute [--dry-run] # re-apply tuned thresholds without re-scoring; prints what moved

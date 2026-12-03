@@ -1296,3 +1296,73 @@ def test_reroute_applies_per_event_overrides(conn):
 
     assert report.moves == {("now", "digest"): 1}
     assert _routes(conn)[f.accession_no] == "digest"
+
+
+class _RefetchEdgar:
+    """Answers fetch() from a dict of accession number -> Filing or exception, recording what was asked."""
+
+    def __init__(self, answers):
+        self.answers = answers
+        self.asked = []
+
+    def fetch(self, ref, max_chars):
+        self.asked.append(ref)
+        answer = self.answers[ref.accession_no]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def _store_cut(conn, n, **kw):
+    db.upsert_filing(conn, make_filing(n, clean_text="Cut-off release.", truncated=True, cut_at_deadline=True, **kw))
+    acc = make_filing(n).accession_no
+    db.upsert_score(conn, make_score(acc))
+    db.set_route(conn, acc, "log")
+    return acc
+
+
+def _cut_rows(conn):
+    return db.cut_at_deadline_since(conn, "2026-01-01T00:00:00+00:00")
+
+
+def test_refetch_cut_replaces_whole_fetches_and_leaves_the_rest(conn):
+    whole, again, broken = (_store_cut(conn, n) for n in (1, 2, 3))
+    edgar = _RefetchEdgar({
+        whole: make_filing(1, clean_text="The whole release."),
+        again: make_filing(2, clean_text="Cut again.", truncated=True, cut_at_deadline=True),
+        broken: httpx.HTTPStatusError("404", request=httpx.Request("GET", "x"),
+                                      response=httpx.Response(404)),
+    })
+    report = pipeline.refetch_cut(conn, edgar, Settings(), _cut_rows(conn))
+    assert (report.full, report.cut_again, report.failed, report.left) == (1, 1, 1, 0)
+    assert [r.index_url for r in edgar.asked] == [make_filing(1).url] * 3
+    assert [r["accession_no"] for r in db.unscored(conn)] == [whole]
+    texts = dict(conn.execute("SELECT accession_no, clean_text FROM filings").fetchall())
+    assert texts == {whole: "The whole release.", again: "Cut-off release.", broken: "Cut-off release."}
+    assert db.fetch_given_up(conn) == [] and conn.execute("SELECT COUNT(*) FROM fetch_failures").fetchone()[0] == 0
+
+
+def test_refetch_cut_rescored_filing_is_routed_by_the_next_pass(conn):
+    acc = _store_cut(conn, 1)
+    pipeline.refetch_cut(conn, _RefetchEdgar({acc: make_filing(1, clean_text="The whole release.")}), Settings(),
+                         _cut_rows(conn))
+    stats = PassStats()
+    score_and_route(conn, FakeJev(), Settings(), stats)
+    assert stats.scored == 1
+    assert conn.execute("SELECT route FROM briefs WHERE accession_no = ?", (acc,)).fetchone() is not None
+
+
+def test_refetch_cut_stops_when_edgar_looks_down(conn):
+    accs = [_store_cut(conn, n) for n in range(1, 6)]
+    down = DeadlineExceeded("slow", request=httpx.Request("GET", "x"))
+    edgar = _RefetchEdgar(dict.fromkeys(accs, down))
+    report = pipeline.refetch_cut(conn, edgar, Settings(), _cut_rows(conn))
+    assert (report.failed, report.left) == (pipeline.FETCH_OUTAGE_STOP_AFTER, 5 - pipeline.FETCH_OUTAGE_STOP_AFTER)
+    assert len(edgar.asked) == pipeline.FETCH_OUTAGE_STOP_AFTER
+
+
+def test_refetch_cut_raises_on_a_block(conn):
+    acc = _store_cut(conn, 1)
+    blocked = EdgarBlockedError("blocked", request=httpx.Request("GET", "x"), response=httpx.Response(403))
+    with pytest.raises(EdgarBlockedError):
+        pipeline.refetch_cut(conn, _RefetchEdgar({acc: blocked}), Settings(), _cut_rows(conn))

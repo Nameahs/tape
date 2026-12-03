@@ -76,6 +76,14 @@ just one with `--accession ACC`, and the next pass tries them again. An `--acces
 (a typo, or a filing already retried) exits 1 with an error on stderr, whether listing or clearing. A fetch is retried only when the feed
 or a backfill sees the filing again, so for an older one follow with `tape backfill --days N`.
 
+`tape retry` also lists filings from the last 7 days (`--days N` for more) whose text came from a document
+EDGAR was still sending at the download deadline, so their score may have missed the end of it.
+`tape retry --truncated` fetches those again right away (under the pipeline lock, so it exits 1 if a pass is
+running). One that now arrives in full replaces the stored text and is scored again by the next pass; one cut
+off again, or that fails, is left as it was. Filings a brief or digest has already reported are not listed or
+re-fetched, since their score decided what was sent, and a document cut at the size cap comes out the same on
+every fetch, so it isn't either.
+
 ### Exit status of `tape run` and `tape backfill`
 
 | Status | Meaning |
