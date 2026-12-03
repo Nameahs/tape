@@ -593,6 +593,65 @@ def retry_fetch_given_up(conn: sqlite3.Connection, accession_no: str | None = No
     ).rowcount
 
 
+# A filing already in front of the user: a brief went out for it, or a digest listed it. Its score decided
+# what they saw, so `tape retry --truncated` leaves it alone rather than re-score it under what was sent.
+_REPORTED = ("(b.digested_at IS NOT NULL OR b.sent_at IS NOT NULL"
+             " OR trim(COALESCE(b.brief_text, ''), ' ' || char(9, 10, 13)) <> '')")
+
+
+def cut_at_deadline_since(conn: sqlite3.Connection, since_iso: str,
+                          accessions: list[str] | None = None) -> list[sqlite3.Row]:
+    """Filings accepted at or after `since_iso` whose text came from a document cut off at the download
+    deadline and that no brief or digest has reported yet, oldest first; with `accessions`, only those
+    among them. Each row has what `Edgar.fetch` needs to fetch the filing again.
+    """
+    if accessions is not None and not accessions:
+        return []
+    only = f"AND f.accession_no IN ({','.join('?' * len(accessions))})" if accessions else ""
+    return conn.execute(
+        f"""
+        SELECT f.accession_no, f.cik, f.company, f.form, f.url, f.accepted_at
+        FROM filings f LEFT JOIN briefs b USING (accession_no)
+        WHERE f.cut_at_deadline = 1 AND julianday(f.accepted_at) >= julianday(?)
+          AND NOT COALESCE({_REPORTED}, 0) {only}
+        ORDER BY julianday(f.accepted_at), f.accession_no
+        """,
+        (since_iso, *(accessions or ())),
+    ).fetchall()
+
+
+def replace_cut_text(conn: sqlite3.Connection, f: Filing) -> bool:
+    """Store `f`, a fresh fetch of a filing stored from a document cut off at the deadline, if it got past
+    the cut, and drop the score and route made from the old text so the next pass scores it again.
+
+    Returns False, changing nothing, when `f` was cut at the deadline again or the stored filing is not one
+    `cut_at_deadline_since` would offer (never cut, already reported, or not stored). A size cut in `f` is
+    kept and flagged: it comes out the same on every fetch, and the rest of the text is still new.
+    """
+    if f.cut_at_deadline:
+        return False
+    row = conn.execute(
+        f"""
+        SELECT f.cut_at_deadline, COALESCE({_REPORTED}, 0) AS reported
+        FROM filings f LEFT JOIN briefs b USING (accession_no) WHERE f.accession_no = ?
+        """,
+        (f.accession_no,),
+    ).fetchone()
+    if row is None or not row["cut_at_deadline"] or row["reported"]:
+        return False
+    conn.execute(
+        """
+        UPDATE filings SET clean_text = ?, items = ?, truncated = ?, cut_at_deadline = 0,
+                           ticker = COALESCE(?, ticker)
+        WHERE accession_no = ?
+        """,
+        (f.clean_text, ",".join(f.items), int(f.truncated), f.ticker, f.accession_no),
+    )
+    for table in ("briefs", "scores", "score_failures"):
+        conn.execute(f"DELETE FROM {table} WHERE accession_no = ?", (f.accession_no,))
+    return True
+
+
 def pending_briefs(conn: sqlite3.Connection, since_iso: str | None = None) -> list[sqlite3.Row]:
     """Filings routed 'now' with no brief yet (a blank brief_text, saved before briefs were checked,
     counts as none). With `since_iso`, only those EDGAR accepted at or after it:

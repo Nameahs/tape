@@ -816,3 +816,89 @@ def test_retry_fetch_given_up_clears_given_up_filings_only(conn):
     assert db.retry_fetch_given_up(conn) == 1
     assert db.fetch_given_up(conn) == []
     assert [r["accession_no"] for r in conn.execute("SELECT accession_no FROM fetch_failures")] == [trying]
+
+
+CUT_SINCE = "2026-10-01T00:00:00+00:00"
+
+
+def _cut(conn, n, accepted_at="2026-10-13T16:05:00-04:00", **kw):
+    f = make_filing(n, accepted_at=accepted_at, clean_text="Cut-off release.", truncated=True,
+                    cut_at_deadline=True, **kw)
+    db.upsert_filing(conn, f)
+    return f.accession_no
+
+
+def _cut_accessions(conn, since=CUT_SINCE, accessions=None):
+    return [r["accession_no"] for r in db.cut_at_deadline_since(conn, since, accessions)]
+
+
+def test_cut_at_deadline_since_lists_only_deadline_cuts_in_the_window(conn):
+    old = _cut(conn, 1, accepted_at="2026-09-30T10:00:00-04:00")
+    late = _cut(conn, 2, accepted_at="2026-10-14T09:00:00-04:00")
+    early = _cut(conn, 3, accepted_at="2026-10-13T09:00:00-04:00")
+    db.upsert_filing(conn, make_filing(4, truncated=True))  # size cut
+    db.upsert_filing(conn, make_filing(5))  # whole
+    assert _cut_accessions(conn) == [early, late]
+    assert old not in _cut_accessions(conn)
+    assert _cut_accessions(conn, accessions=[late]) == [late]
+    assert _cut_accessions(conn, accessions=[]) == []
+
+
+def test_cut_at_deadline_since_leaves_out_filings_already_reported(conn):
+    unrouted = _cut(conn, 1)
+    pending = _cut(conn, 2)
+    db.upsert_score(conn, make_score(pending, materiality=5.0))
+    db.set_route(conn, pending, "now")
+    briefed = _cut(conn, 3)
+    db.upsert_score(conn, make_score(briefed, materiality=5.0))
+    db.set_route(conn, briefed, "now")
+    db.save_brief(conn, briefed, "Brief.", "2026-10-13T20:10:00Z")
+    digested = _cut(conn, 4)
+    db.upsert_score(conn, make_score(digested))
+    db.set_route(conn, digested, "digest")
+    db.mark_digested(conn, [digested], "2026-10-13T23:00:00Z")
+    assert _cut_accessions(conn) == [unrouted, pending]
+
+
+def test_replace_cut_text_stores_the_full_text_and_queues_it_for_scoring(conn):
+    acc = _cut(conn, 1)
+    db.upsert_score(conn, make_score(acc, materiality=5.0))
+    db.set_route(conn, acc, "now")  # routed, brief not sent yet
+    db.record_score_failure(conn, acc, "ValueError: earlier")
+    full = make_filing(1, clean_text="The whole release.", items=("2.02",))
+    assert db.replace_cut_text(conn, full)
+    row = conn.execute("SELECT clean_text, items, truncated, cut_at_deadline FROM filings").fetchone()
+    assert tuple(row) == ("The whole release.", "2.02", 0, 0)
+    for table in ("scores", "briefs", "score_failures"):
+        assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+    assert [r["accession_no"] for r in db.unscored(conn)] == [acc]
+    assert _cut_accessions(conn) == []
+
+
+def test_replace_cut_text_keeps_a_size_cut_in_the_new_fetch(conn):
+    _cut(conn, 1)
+    assert db.replace_cut_text(conn, make_filing(1, clean_text="Longer text.", truncated=True))
+    row = conn.execute("SELECT truncated, cut_at_deadline FROM filings").fetchone()
+    assert (row["truncated"], row["cut_at_deadline"]) == (1, 0)
+
+
+def test_replace_cut_text_leaves_the_filing_alone_when_cut_again(conn):
+    acc = _cut(conn, 1)
+    db.upsert_score(conn, make_score(acc))
+    again = make_filing(1, clean_text="Cut elsewhere.", truncated=True, cut_at_deadline=True)
+    assert not db.replace_cut_text(conn, again)
+    assert conn.execute("SELECT clean_text FROM filings").fetchone()[0] == "Cut-off release."
+    assert conn.execute("SELECT COUNT(*) FROM scores").fetchone()[0] == 1
+
+
+def test_replace_cut_text_refuses_a_reported_whole_or_unknown_filing(conn):
+    sent = _cut(conn, 1)
+    db.upsert_score(conn, make_score(sent, materiality=5.0))
+    db.set_route(conn, sent, "now")
+    db.save_brief(conn, sent, "Brief.", "2026-10-13T20:10:00Z")
+    db.upsert_filing(conn, make_filing(2, truncated=True))  # size cut only
+    for n in (1, 2, 3):
+        assert not db.replace_cut_text(conn, make_filing(n, clean_text="The whole release."))
+    assert conn.execute("SELECT brief_text FROM briefs").fetchone()[0] == "Brief."
+    assert conn.execute("SELECT COUNT(*) FROM scores").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM filings").fetchone()[0] == 2
