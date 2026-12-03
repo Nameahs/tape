@@ -219,6 +219,18 @@ def test_fetch_reads_items_from_the_body_when_the_index_lists_none(items_block):
 
 
 @respx.mock
+def test_fetch_reads_every_item_of_a_combined_body_heading():
+    _mock_filing(respx)
+    respx.get(INDEX).respond(200, text=_index_without_items())
+    body = ("<html><body><p>Items 2.02 and 7.01 Results of Operations and Financial Condition; "
+            "Regulation FD Disclosure</p><p>Revenue rose.</p><p>Item 9.01 Financial Statements and "
+            "Exhibits</p></body></html>")
+    respx.get(f"{FOLDER}/exmp-20261013.htm").respond(200, text=body)
+    ref = FilingRef("0000000001-26-000101", "0000000001", "Example Corp", "8-K", INDEX)
+    assert Edgar("ua", per_second=1000).fetch(ref, max_chars=5000).items == ("2.02", "7.01", "9.01")
+
+
+@respx.mock
 def test_fetch_converts_the_body_once_when_reading_its_items(monkeypatch):
     import tape.clean as clean_module
     import tape.edgar as edgar_module

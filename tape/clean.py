@@ -15,7 +15,15 @@ _WS = re.compile(r"[ \t\u00a0\u2000-\u200a\u202f\u205f\u3000]+")
 _ZERO_WIDTH = re.compile(r"[\u200b-\u200d\u2060\ufeff]")
 _BLANKS = re.compile(r"\n{3,}")
 # 8-K item headings, e.g. "Item 5.02 Departure of Directors or Certain Officers".
-_ITEM = re.compile(r"^\s*item\s+(\d\.\d{2})\b", re.IGNORECASE | re.MULTILINE)
+# An item heading at the start of a line: "Item 5.02", or a combined one such as "Items 2.02 and
+# 7.01" or "Item 2.02, 7.01 & 9.01". The run of numbers stops at the first word that isn't a number
+# or a joiner, so the heading's title text is never scanned.
+_NUM = r"\d\.\d{2}\b"
+_ITEM_RUN = re.compile(
+    rf"^\s*items?\s+({_NUM}(?:\s*(?:,\s*(?:and|&)?|and|&)\s*(?:items?\s+)?{_NUM})*)",
+    re.IGNORECASE | re.MULTILINE,
+)
+_ITEM_NUM = re.compile(_NUM)
 # Section headings that start boilerplate which adds tokens without adding signal. A heading
 # must stand alone on its line or end in a colon or dash ("Forward-Looking Statements: This
 # release..."), so a sentence that merely opens with "Signature Aviation" or "Safe Harbor
@@ -152,9 +160,10 @@ def drop_boilerplate(text: str) -> str:
 
 def items_in(text: str) -> list[str]:
     seen: list[str] = []
-    for m in _ITEM.finditer(text):
-        if m.group(1) not in seen:
-            seen.append(m.group(1))
+    for run in _ITEM_RUN.finditer(text):
+        for number in _ITEM_NUM.findall(run.group(1)):
+            if number not in seen:
+                seen.append(number)
     return seen
 
 
