@@ -20,6 +20,22 @@ ET = ZoneInfo("America/New_York")
 DAILY_DAYS = 14
 # The materiality buckets `tape evaluate` writes, in score order. The chart has a column for each.
 SCORE_BUCKETS = ("1", "2", "3", "4", "5")
+# The 24 hours' filings, both seeking on idx_filings_accepted_jd (keep the exact julianday(f.accepted_at)
+# expression); tests check the plans. The recent table sorts only that window's rows.
+RECENT_SQL = """
+SELECT f.ticker, f.company, f.url, f.accepted_at, s.materiality, s.event, s.direction, b.route
+FROM filings f JOIN scores s USING (accession_no) LEFT JOIN briefs b USING (accession_no)
+WHERE julianday(f.accepted_at) >= julianday(?)
+ORDER BY s.materiality DESC, julianday(f.accepted_at) DESC, f.accession_no LIMIT 25
+"""
+
+# CROSS JOIN fixes the join order: left to itself SQLite starts from idx_briefs_route, which reads every
+# 'now' brief ever sent and grows with the store, instead of the one day of filings.
+BRIEFED_NOW_SQL = """
+SELECT COUNT(*) FROM filings f CROSS JOIN briefs b USING (accession_no)
+WHERE b.route = 'now' AND julianday(f.accepted_at) >= julianday(?)
+"""
+
 # Must keep the exact julianday(scored_at) expression so SQLite seeks on idx_scores_scored_jd.
 DAILY_SQL = "SELECT scored_at, cost_usd FROM scores WHERE julianday(scored_at) >= julianday(?)"
 # The 24h tiles count Jev calls by when they were made, so backfill spend shows up; same index rule as above.
@@ -107,15 +123,7 @@ def _bar_chart(by_score: dict[str, dict[str, float]]) -> str:
 def _recent(conn: sqlite3.Connection, since: str) -> list[sqlite3.Row]:
     # Ties broken like the digest, newest first then by accession number, so the 25-row cut through
     # a run of equal scores keeps the same filings from one render to the next.
-    return conn.execute(
-        """
-        SELECT f.ticker, f.company, f.url, f.accepted_at, s.materiality, s.event, s.direction, b.route
-        FROM filings f JOIN scores s USING (accession_no) LEFT JOIN briefs b USING (accession_no)
-        WHERE julianday(f.accepted_at) >= julianday(?)
-        ORDER BY s.materiality DESC, julianday(f.accepted_at) DESC, f.accession_no LIMIT 25
-        """,
-        (since,),
-    ).fetchall()
+    return conn.execute(RECENT_SQL, (since,)).fetchall()
 
 
 Day = tuple[date, int, float, int]
@@ -253,13 +261,7 @@ def build(conn: sqlite3.Connection, report: dict | None, now: datetime | None = 
     since = (now - timedelta(hours=24)).isoformat()
     spend = conn.execute(SPEND_SQL, (since, now.isoformat())).fetchone()
     # "Briefed now" is about what is news, so it stays keyed on when EDGAR accepted the filing.
-    briefs = conn.execute(
-        """
-        SELECT COUNT(*) FROM filings f JOIN briefs b USING (accession_no)
-        WHERE b.route = 'now' AND julianday(f.accepted_at) >= julianday(?)
-        """,
-        (since,),
-    ).fetchone()[0]
+    briefs = conn.execute(BRIEFED_NOW_SQL, (since,)).fetchone()[0]
 
     tiles = [
         _tile("Filings scored, 24h", f"{spend['n']:,}"),
