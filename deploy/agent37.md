@@ -47,7 +47,7 @@ long backfill doesn't flood the digest.
 
 | Schedule | Task given to the agent |
 | --- | --- |
-| 6:30 am, Mon to Fri | Run `tape backfill --days 4` (no briefs) |
+| 6:30 am, Mon to Fri | Run `tape retry --truncated; tape backfill --days 4` (no briefs) |
 | Every 5 min, 7:00 am to 8:00 pm, Mon to Fri | "Use the tape-brief skill." |
 | 6:00 pm, Mon to Fri | "Use the tape-brief skill, including the evening digest." |
 | 9:00 pm, Mon to Fri | Run `tape evaluate && tape dashboard` (no briefs) |
@@ -83,6 +83,15 @@ running). One that now arrives in full replaces the stored text and is scored ag
 off again, or that fails, is left as it was. Filings a brief or digest has already reported are not listed or
 re-fetched, since their score decided what was sent, and a document cut at the size cap comes out the same on
 every fetch, so it isn't either.
+
+The 6:30 am job runs `tape retry --truncated` first, while EDGAR is quiet, so the filings cut off at the
+download deadline (mostly on busy afternoons, which are also the heaviest earnings days) are fetched again
+before anyone has to remember to. The `;` is deliberate: unlike `tape evaluate && tape dashboard`, the backfill
+runs whatever the retry's status. Status 1 means a pass was still running and nothing was re-fetched, and 75
+means EDGAR blocked it; both are only worth a line in the job log, and the backfill reports a block itself.
+On most mornings the retry prints just `no deadline-cut filings in the last 7 days` and makes no request.
+A filing that comes back whole is scored again by the backfill that follows, before the first brief run
+at 7:00 am.
 
 ### Exit status of `tape run` and `tape backfill`
 
