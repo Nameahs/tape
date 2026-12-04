@@ -12,6 +12,15 @@ from tape import db
 ET = ZoneInfo("America/New_York")
 ROUTES = ("now", "digest", "log")
 
+# The window's filings with their score and route, bucketed by day in collect(). filings is the largest table, so
+# the WHERE clause must keep the exact julianday(f.accepted_at) expression for SQLite to seek on
+# idx_filings_accepted_jd rather than scan it; tests check the plan.
+FILINGS_SQL = """
+SELECT f.accepted_at, f.truncated, f.cut_at_deadline, s.accession_no IS NOT NULL AS scored, s.cost_usd, b.route
+FROM filings f LEFT JOIN scores s USING (accession_no) LEFT JOIN briefs b USING (accession_no)
+WHERE julianday(f.accepted_at) >= julianday(?) AND julianday(f.accepted_at) < julianday(?)
+"""
+
 # Window spend. The WHERE clause must keep the exact julianday(scored_at) expression so SQLite can seek on
 # idx_scores_scored_jd; tests check the plan.
 SPEND_SQL = """
@@ -166,14 +175,7 @@ def collect(conn: sqlite3.Connection, days: int = 7, today: date | None = None, 
 
     buckets = {first + timedelta(days=i): DayStats(first + timedelta(days=i)) for i in range(days)}
     truncated = cut_at_deadline = 0
-    rows = conn.execute(
-        """
-        SELECT f.accepted_at, f.truncated, f.cut_at_deadline, s.accession_no IS NOT NULL AS scored, s.cost_usd, b.route
-        FROM filings f LEFT JOIN scores s USING (accession_no) LEFT JOIN briefs b USING (accession_no)
-        WHERE julianday(f.accepted_at) >= julianday(?) AND julianday(f.accepted_at) < julianday(?)
-        """,
-        (start_utc.isoformat(), end_utc.isoformat()),
-    )
+    rows = conn.execute(FILINGS_SQL, (start_utc.isoformat(), end_utc.isoformat()))
     for r in rows:
         d = buckets.get(datetime.fromisoformat(r["accepted_at"]).astimezone(ET).date())
         if d is None:

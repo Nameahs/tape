@@ -5,6 +5,7 @@ import pytest
 
 from tape import db
 from tape.stats import (
+    FILINGS_SQL,
     LAST_ERROR_SQL,
     LAST_PASS_SQL,
     RUNS_SQL,
@@ -237,6 +238,16 @@ def test_spend_query_seeks_on_the_scored_at_index(conn):
 
 def _plan(conn, sql, params=()):
     return " ".join(r["detail"] for r in conn.execute("EXPLAIN QUERY PLAN " + sql, params))
+
+
+def test_filings_query_seeks_on_the_accepted_at_index(conn):
+    # filings is the largest table and every `tape stats` reads a window of it: a scan here would only show
+    # up as stats getting slow once a year of filings is stored.
+    plan = _plan(conn, FILINGS_SQL, ("2026-10-01T00:00:00+00:00", "2026-10-08T00:00:00+00:00"))
+    assert "SEARCH f USING INDEX idx_filings_accepted_jd" in plan
+    assert "SCAN f" not in plan
+    # The joins look each filing up by key rather than scanning scores or briefs per row.
+    assert "SCAN s" not in plan and "SCAN b" not in plan
 
 
 @pytest.mark.parametrize("sql", [RUNS_SQL, LAST_ERROR_SQL], ids=["runs", "last_error"])
