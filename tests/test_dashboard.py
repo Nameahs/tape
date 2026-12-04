@@ -4,7 +4,17 @@ from datetime import UTC, datetime
 import pytest
 
 from tape import db
-from tape.dashboard import DAILY_SQL, SPEND_SQL, _daily, _daily_chart, _recent, build, write
+from tape.dashboard import (
+    BRIEFED_NOW_SQL,
+    DAILY_SQL,
+    RECENT_SQL,
+    SPEND_SQL,
+    _daily,
+    _daily_chart,
+    _recent,
+    build,
+    write,
+)
 from tape.evaluate import evaluate
 from tests.conftest import make_filing, make_score
 from tests.test_evaluate import _frame
@@ -279,6 +289,16 @@ def test_spend_query_seeks_on_the_scored_at_index(conn):
     window = ("2026-10-12T22:00:00+00:00", "2026-10-13T22:00:00+00:00")
     plan = " ".join(r["detail"] for r in conn.execute("EXPLAIN QUERY PLAN " + SPEND_SQL, window))
     assert "USING INDEX idx_scores_scored_jd" in plan
+
+
+@pytest.mark.parametrize("sql", [RECENT_SQL, BRIEFED_NOW_SQL], ids=["recent", "briefed_now"])
+def test_24h_filings_queries_seek_on_the_accepted_at_index(conn, sql):
+    # Both should read one day of filings however large the store gets: no scan of filings, and the
+    # briefed-now count must not start from every 'now' brief ever sent (idx_briefs_route).
+    plan = " ".join(r["detail"] for r in conn.execute("EXPLAIN QUERY PLAN " + sql, ("2026-10-12T22:00:00+00:00",)))
+    assert plan.startswith("SEARCH f USING INDEX idx_filings_accepted_jd")
+    assert "SCAN" not in plan
+    assert "idx_briefs_route" not in plan
 
 
 def test_recent_table_cuts_score_ties_newest_first(conn):
