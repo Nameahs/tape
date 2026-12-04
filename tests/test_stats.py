@@ -23,8 +23,9 @@ ET = ZoneInfo("America/New_York")
 
 
 def _add(conn, n, accepted_at, *, score=None, route=None, cost=None, scored_at="2026-10-16T12:00:00Z",
-         truncated=False):
-    f = make_filing(n, accepted_at=accepted_at, truncated=truncated)
+         truncated=False, cut_at_deadline=False):
+    f = make_filing(n, accepted_at=accepted_at, truncated=truncated or cut_at_deadline,
+                    cut_at_deadline=cut_at_deadline)
     db.upsert_filing(conn, f)
     if score is not None:
         db.upsert_score(conn, make_score(f.accession_no, score, cost_usd=cost))
@@ -120,20 +121,50 @@ def test_format_stats_totals_each_route_across_days(conn):
         assert lines[2][:end].rstrip()[-1].isdigit()
 
 
-def test_counts_filings_with_text_from_a_cut_off_document_in_the_window(conn):
-    _add(conn, 1, "2026-10-16T10:30:00-04:00", score=3.0, truncated=True)
-    _add(conn, 2, "2026-10-15T16:05:00-04:00", truncated=True)
-    _add(conn, 3, "2026-10-16T11:00:00-04:00", score=2.0)
-    _add(conn, 4, "2026-10-01T10:00:00-04:00", truncated=True)  # before the window
+def test_counts_deadline_cuts_and_size_cuts_in_the_window_separately(conn):
+    _add(conn, 1, "2026-10-16T10:30:00-04:00", score=3.0, cut_at_deadline=True)
+    _add(conn, 2, "2026-10-15T16:05:00-04:00", cut_at_deadline=True)
+    _add(conn, 3, "2026-10-15T16:10:00-04:00", truncated=True)
+    _add(conn, 4, "2026-10-16T11:00:00-04:00", score=2.0)
+    _add(conn, 5, "2026-10-01T10:00:00-04:00", cut_at_deadline=True)  # before the window
 
     s = collect(conn, days=2, today=TODAY)
-    assert s.truncated == 2
-    assert "2 filing(s) in window have text from a cut-off document" in format_stats(s)
+    assert (s.truncated, s.cut_at_deadline) == (3, 2)
+    out = format_stats(s)
+    assert ("2 filing(s) in window have text cut off at the download deadline because EDGAR was slow "
+            "(tape retry lists them; tape retry --truncated fetches them again)") in out
+    assert "1 filing(s) in window have text from a document over the size cap" in out
+
+
+def test_only_size_cuts_get_no_retry_hint(conn):
+    _add(conn, 1, "2026-10-16T10:30:00-04:00", truncated=True)
+    out = format_stats(collect(conn, days=2, today=TODAY))
+    assert "1 filing(s) in window have text from a document over the size cap" in out
+    assert "download deadline" not in out and "--truncated" not in out
+
+
+def test_only_deadline_cuts_get_no_size_cap_line(conn):
+    _add(conn, 1, "2026-10-16T10:30:00-04:00", cut_at_deadline=True)
+    out = format_stats(collect(conn, days=2, today=TODAY))
+    assert "1 filing(s) in window have text cut off at the download deadline" in out
+    assert "size cap" not in out
+
+
+def test_a_deadline_cut_fetched_again_in_full_is_no_longer_counted(conn):
+    _add(conn, 1, "2026-10-16T10:30:00-04:00", score=3.0, cut_at_deadline=True)
+    full = make_filing(1, accepted_at="2026-10-16T10:30:00-04:00", clean_text="The whole release.")
+    assert db.replace_cut_text(conn, full)
+    conn.commit()
+
+    s = collect(conn, days=2, today=TODAY)
+    assert (s.truncated, s.cut_at_deadline) == (0, 0)
+    assert "cut off" not in format_stats(s) and "size cap" not in format_stats(s)
 
 
 def test_format_stats_omits_cut_off_line_when_nothing_was_cut(conn):
     _add(conn, 1, "2026-10-16T10:30:00-04:00", score=3.0)
-    assert "cut-off" not in format_stats(collect(conn, days=2, today=TODAY))
+    out = format_stats(collect(conn, days=2, today=TODAY))
+    assert "cut off" not in out and "size cap" not in out
 
 
 def test_counts_filings_scoring_gave_up_on(conn):
