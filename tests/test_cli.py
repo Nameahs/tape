@@ -1249,6 +1249,52 @@ def test_retry_truncated_waits_for_a_running_pass(tmp_path, monkeypatch, capsys)
         assert conn.execute("SELECT cut_at_deadline FROM filings").fetchone()[0] == 1
 
 
+def test_retry_truncated_with_nothing_cut_is_one_quiet_line(tmp_path, monkeypatch, capsys):
+    # The 6:30 am job runs this every weekday; most mornings there is nothing to fetch, and the job
+    # log should say so in one line without touching EDGAR (respx isn't active: any request would fail).
+    path = _edgar_env(tmp_path, monkeypatch)
+    with closing(db.connect(path)) as conn, conn:
+        db.upsert_filing(conn, make_filing(1))
+    assert main(["retry", "--truncated"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == "no deadline-cut filings in the last 7 days\n"
+    assert captured.err == ""
+
+
+@respx.mock
+def test_retry_truncated_blocked_is_one_line_and_tempfail(tmp_path, monkeypatch, capsys):
+    from tests.test_edgar import INDEX
+
+    path = _edgar_env(tmp_path, monkeypatch)
+    _cut_store(path)
+    respx.get(INDEX).respond(403, text=BLOCK_PAGE)
+
+    assert main(["retry", "--truncated"]) == EXIT_TEMPFAIL
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "EDGAR is blocking requests from this host; try again in about 10 minutes\n"
+    with closing(db.connect(path)) as conn:
+        row = conn.execute("SELECT clean_text, cut_at_deadline FROM filings").fetchone()
+        assert tuple(row) == ("Cut-off release.", 1)
+
+
+@respx.mock
+def test_retry_truncated_with_edgar_down_still_exits_0(tmp_path, monkeypatch, capsys):
+    # An outage stops the re-fetch early but is reported in the summary, not the exit status, so the
+    # backfill chained after it in the morning job isn't treated as following a failure.
+    from tests.test_edgar import INDEX
+
+    path = _edgar_env(tmp_path, monkeypatch)
+    _cut_store(path)
+    respx.get(INDEX).respond(503)
+
+    assert main(["retry", "--truncated"]) == 0
+    assert capsys.readouterr().out.startswith("fetched 0 in full (the next pass scores them again); "
+                                              "0 cut off again, 1 failed")
+    with closing(db.connect(path)) as conn:
+        assert conn.execute("SELECT cut_at_deadline FROM filings").fetchone()[0] == 1
+
+
 def test_retry_truncated_unknown_accession_is_an_error(tmp_path, monkeypatch, capsys):
     path = tmp_path / "t.db"
     monkeypatch.setenv("TAPE_DB_PATH", str(path))
