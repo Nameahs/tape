@@ -137,6 +137,10 @@ class Stats:
     # Filings in the window whose text came from a body or exhibit cut off at the download deadline or the size
     # cap, so their scores may have missed what came after the cut.
     truncated: int = 0
+    # Of those, the ones cut at the deadline: a slow EDGAR, which `tape retry --truncated` can fetch again. The
+    # rest hit the size cap and come out the same on every fetch. Filings flagged before migration 15 recorded
+    # no kind (cut_at_deadline = 0), so they count as size cuts.
+    cut_at_deadline: int = 0
 
 
 def collect(conn: sqlite3.Connection, days: int = 7, today: date | None = None, *,
@@ -161,10 +165,10 @@ def collect(conn: sqlite3.Connection, days: int = 7, today: date | None = None, 
     end_utc = datetime.combine(today + timedelta(days=1), time(), ET).astimezone(UTC)
 
     buckets = {first + timedelta(days=i): DayStats(first + timedelta(days=i)) for i in range(days)}
-    truncated = 0
+    truncated = cut_at_deadline = 0
     rows = conn.execute(
         """
-        SELECT f.accepted_at, f.truncated, s.accession_no IS NOT NULL AS scored, s.cost_usd, b.route
+        SELECT f.accepted_at, f.truncated, f.cut_at_deadline, s.accession_no IS NOT NULL AS scored, s.cost_usd, b.route
         FROM filings f LEFT JOIN scores s USING (accession_no) LEFT JOIN briefs b USING (accession_no)
         WHERE julianday(f.accepted_at) >= julianday(?) AND julianday(f.accepted_at) < julianday(?)
         """,
@@ -176,6 +180,7 @@ def collect(conn: sqlite3.Connection, days: int = 7, today: date | None = None, 
             continue
         d.filings += 1
         truncated += r["truncated"]
+        cut_at_deadline += r["truncated"] and r["cut_at_deadline"]
         d.scored += r["scored"]
         d.cost_usd += r["cost_usd"] or 0.0
         if r["route"] in d.routes:
@@ -200,7 +205,7 @@ def collect(conn: sqlite3.Connection, days: int = 7, today: date | None = None, 
                  last_error=last_error["error"] if last_error else None,
                  last_pass_at=datetime.fromisoformat(last_pass["started_at"]) if last_pass else None, now=now,
                  digest_window_hours=digest_window_hours, undigested=undigested, undigested_expired=expired,
-                 truncated=truncated)
+                 truncated=truncated, cut_at_deadline=cut_at_deadline)
 
 
 def format_stats(s: Stats) -> str:
@@ -254,11 +259,13 @@ def format_stats(s: Stats) -> str:
             f"Gave up fetching {s.fetch_given_up:,} filing(s) after {db.MAX_FETCH_ATTEMPTS} failed attempts "
             "(tape retry lists them; tape retry --fetch retries them)"
         )
-    if s.truncated:
+    if s.cut_at_deadline:
         lines.append(
-            f"{s.truncated:,} filing(s) in window have text from a cut-off document (EDGAR too slow or the document "
-            "over the size cap; filings.truncated marks them)"
+            f"{s.cut_at_deadline:,} filing(s) in window have text cut off at the download deadline because EDGAR "
+            "was slow (tape retry lists them; tape retry --truncated fetches them again)"
         )
+    if size_cuts := s.truncated - s.cut_at_deadline:
+        lines.append(f"{size_cuts:,} filing(s) in window have text from a document over the size cap")
     if s.undigested or s.undigested_expired:
         line = f"{s.undigested + s.undigested_expired:,} routed filing(s) not yet in a digest"
         if s.undigested_expired:
