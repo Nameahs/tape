@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
@@ -275,6 +276,23 @@ def connect(path: Path | str, create: bool = True) -> sqlite3.Connection:
         conn.close()
         raise
     return conn
+
+
+def close(conn: sqlite3.Connection) -> None:
+    """Refresh the planner's statistics where they are missing or stale, then close the store.
+
+    Nothing else runs ANALYZE, and without sqlite_stat1 SQLite can pick a plan that walks every route
+    ever stored instead of seeking on the julianday indexes. The 0x10000 bit checks every table, not
+    only those this connection queried (older SQLite only looked at those), and analysis_limit keeps
+    the first run cheap on a large store. Best effort: a store that is busy or read-only still closes.
+    """
+    try:
+        conn.execute("PRAGMA analysis_limit = 400")
+        conn.execute("PRAGMA optimize = 0x10002")
+    except sqlite3.Error:
+        logging.getLogger(__name__).info("PRAGMA optimize failed; closing without it", exc_info=True)
+    finally:
+        conn.close()
 
 
 def migrate(conn: sqlite3.Connection) -> int:

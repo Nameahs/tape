@@ -525,7 +525,7 @@ def main(argv: list[str] | None = None) -> int:
                 return args.fn(args, settings, conn)
             return _run_locked(args, settings, conn, busy_exit)
         finally:
-            conn.close()
+            db.close(conn)
     except ConfigError as e:
         # A typo in a workspace secret isn't a bug in the code, so it doesn't get a traceback unless asked.
         logging.getLogger(__name__).info("configuration error", exc_info=True)

@@ -29,6 +29,40 @@ def test_connect_without_create_opens_an_existing_store(tmp_path):
     conn.close()
 
 
+def _stat_tables(path):
+    with closing(sqlite3.connect(path)) as raw:
+        if not raw.execute("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_stat1'").fetchone():
+            return set()
+        return {r[0] for r in raw.execute("SELECT tbl FROM sqlite_stat1")}
+
+
+def test_close_leaves_planner_statistics_behind(tmp_path):
+    # A fresh connection that ran no queries, as a cron'd `tape pending` would close after a no-op pass:
+    # the store still gets statistics for the tables the julianday-index queries read.
+    path = tmp_path / "t.db"
+    conn = db.connect(path)
+    for n in range(50):
+        f = make_filing(n)
+        db.upsert_filing(conn, f)
+        db.upsert_score(conn, make_score(f.accession_no))
+        db.set_route(conn, f.accession_no, "now")
+    conn.commit()
+    conn.close()
+    assert _stat_tables(path) == set()
+
+    db.close(db.connect(path, create=False))
+    assert {"filings", "scores", "briefs"} <= _stat_tables(path)
+
+
+def test_close_still_closes_when_optimize_fails(tmp_path):
+    path = tmp_path / "t.db"
+    db.close(db.connect(path))
+    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    db.close(conn)  # read-only: PRAGMA optimize can't write, which mustn't stop the close
+    with pytest.raises(sqlite3.ProgrammingError):
+        conn.execute("SELECT 1")
+
+
 def test_upsert_is_idempotent(conn):
     f = make_filing()
     db.upsert_filing(conn, f)
