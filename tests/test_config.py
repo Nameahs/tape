@@ -289,3 +289,30 @@ def test_global_surprise_cutoff_of_one_is_not_repeated_per_event():
     assert t.unreachable() == [
         "TAPE_SURPRISE (1) is at or above 1, the highest surprise Jev returns: "
         "the surprise rule can never brief a filing"]
+
+
+def test_boilerplate_cutoff_of_zero_warns(monkeypatch, caplog):
+    monkeypatch.setenv("TAPE_BOILERPLATE", "0")
+    with caplog.at_level("WARNING", logger="tape.config"):
+        t = Thresholds.from_env()
+    assert t.boilerplate == 0.0  # a warning, not an error
+    assert [r.getMessage() for r in caplog.records] == [
+        "TAPE_BOILERPLATE (0) logs every filing with any boilerplate score, which is nearly all of them; "
+        "set it to 1 to turn the boilerplate filter off"]
+
+
+def test_small_boilerplate_cutoff_and_the_off_setting_are_quiet():
+    assert Thresholds(boilerplate=0.05).unreachable() == []
+    assert Thresholds(boilerplate=1.0).unreachable() == []
+
+
+def test_event_boilerplate_override_of_zero_names_the_event_variable():
+    t = Thresholds(overrides={"mna": {"boilerplate": 0.0}, "earnings_guidance": {"digest": 2.0}})
+    assert t.unreachable() == [
+        "TAPE_BOILERPLATE__MNA (0) logs every filing with any boilerplate score, which is nearly all of them "
+        "for mna; set it to 1 to turn the boilerplate filter off"]
+
+
+def test_global_boilerplate_cutoff_of_zero_is_not_repeated_per_event():
+    t = Thresholds(boilerplate=0.0, overrides={"mna": {"brief_now": 4.5}})
+    assert len(t.unreachable()) == 1
