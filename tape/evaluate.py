@@ -83,6 +83,10 @@ class YFinancePrices:
         # EDGAR uses '-' for share classes (BRK-B); Yahoo does too.
         data = yf.download(tickers, start=start, end=end + timedelta(days=1), auto_adjust=True,
                            progress=False, group_by="column")
+        # When every ticker fails, some releases return a frame with no columns at all, so there is no "Close"
+        # to take; an empty frame lets compute_outcomes report the missing market prices instead of a KeyError.
+        if data is None or data.empty or "Close" not in data.columns.get_level_values(0):
+            return pd.DataFrame(columns=tickers, dtype=float)
         closes = data["Close"]
         if isinstance(closes, pd.Series):
             closes = closes.to_frame(tickers[0])
