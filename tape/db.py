@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
@@ -275,6 +276,23 @@ def connect(path: Path | str, create: bool = True) -> sqlite3.Connection:
         conn.close()
         raise
     return conn
+
+
+def close(conn: sqlite3.Connection) -> None:
+    """Refresh the planner's statistics where they are missing or stale, then close the store.
+
+    Nothing else runs ANALYZE, and without sqlite_stat1 SQLite can pick a plan that walks every route
+    ever stored instead of seeking on the julianday indexes. The 0x10000 bit checks every table, not
+    only those this connection queried (older SQLite only looked at those), and analysis_limit keeps
+    the first run cheap on a large store. Best effort: a store that is busy or read-only still closes.
+    """
+    try:
+        conn.execute("PRAGMA analysis_limit = 400")
+        conn.execute("PRAGMA optimize = 0x10002")
+    except sqlite3.Error:
+        logging.getLogger(__name__).info("PRAGMA optimize failed; closing without it", exc_info=True)
+    finally:
+        conn.close()
 
 
 def migrate(conn: sqlite3.Connection) -> int:
@@ -665,14 +683,19 @@ def _pending_briefs_query(since_iso: str | None) -> tuple[str, tuple[str, ...]]:
     # The date filter is added only when asked for. Written as `? IS NULL OR julianday(...) >= ...`
     # it kept SQLite from seeking on idx_filings_accepted_jd, so every pass walked the whole history
     # of 'now' routes instead of just the window.
+    # With a window, CROSS JOIN pins the join order to start from filings. Left to the planner, a store
+    # without sqlite_stat1 (nothing runs ANALYZE) starts from idx_briefs_route instead and reads every
+    # 'now' route ever stored. Without a window, starting from the briefs is the right plan.
     since_clause = ""
     params: tuple[str, ...] = ()
+    source = "briefs b JOIN filings f USING (accession_no)"
     if since_iso is not None:
         since_clause, params = "AND julianday(f.accepted_at) >= julianday(?)", (since_iso,)
+        source = "filings f CROSS JOIN briefs b USING (accession_no)"
     sql = f"""
         SELECT f.accession_no, f.ticker, f.company, f.items, f.accepted_at, f.url,
                s.materiality, s.event, s.direction, s.surprise, s.materiality_confidence
-        FROM briefs b JOIN filings f USING (accession_no) JOIN scores s USING (accession_no)
+        FROM {source} JOIN scores s USING (accession_no)
         WHERE b.route = 'now' AND trim(COALESCE(b.brief_text, ''), ' ' || char(9, 10, 13)) = ''
           {since_clause}
         ORDER BY s.materiality DESC, julianday(f.accepted_at) DESC, f.accession_no

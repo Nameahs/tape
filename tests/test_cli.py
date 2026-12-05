@@ -1,5 +1,6 @@
 import json
 import logging
+import sqlite3
 import sys
 from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
@@ -1140,6 +1141,18 @@ def test_retry_with_nothing_given_up(tmp_path, monkeypatch, capsys):
     db.connect(path).close()
     assert main(["retry"]) == 0
     assert capsys.readouterr().out.strip() == "nothing given up"
+
+
+def test_commands_leave_planner_statistics_in_the_store(tmp_path, monkeypatch):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    with closing(db.connect(path)) as conn:
+        for n in range(20):
+            db.upsert_filing(conn, make_filing(n))
+        conn.commit()
+    assert main(["retry"]) == 0
+    with closing(sqlite3.connect(path)) as raw:
+        assert raw.execute("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_stat1'").fetchone()
 
 
 @pytest.mark.parametrize(("flags", "message", "left"), [
