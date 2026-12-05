@@ -729,20 +729,27 @@ def digest_since(conn: sqlite3.Connection, since_iso: str) -> list[sqlite3.Row]:
     ).fetchall()
 
 
-def undigested_counts(conn: sqlite3.Connection, since_iso: str) -> tuple[int, int]:
+def undigested_counts(conn: sqlite3.Connection, since_iso: str, window_hours: float) -> tuple[int, int]:
     """Filings routed 'now' or 'digest' that no digest has reported yet, as (inside, outside): those EDGAR
     accepted at or after `since_iso`, which `digest_since` with the same bound still lists, and older ones
     a digest over that window will never report. Same joins as `digest_since`, so the first count matches
     what the next digest would list.
+
+    `window_hours` is the digest's lookback (normally the span from `since_iso` to now). The outside count
+    only takes filings scored, and so routed, less than that long after EDGAR accepted them: a digest was
+    due to report those and missed them. A backfill scores months-old filings that no digest was ever meant
+    to list, and counting them would leave the line non-zero for good and hide a real delivery outage. A
+    reroute keeps the original scored_at, so it is judged by when the filing was first scored.
     """
     row = conn.execute(
         """
         SELECT COALESCE(SUM(julianday(f.accepted_at) >= julianday(?)), 0) AS inside,
-               COALESCE(SUM(julianday(f.accepted_at) < julianday(?)), 0) AS outside
+               COALESCE(SUM(julianday(f.accepted_at) < julianday(?)
+                            AND julianday(s.scored_at) - julianday(f.accepted_at) < ? / 24.0), 0) AS outside
         FROM briefs b JOIN filings f USING (accession_no) JOIN scores s USING (accession_no)
         WHERE b.route IN ('now', 'digest') AND b.digested_at IS NULL
         """,
-        (since_iso, since_iso),
+        (since_iso, since_iso, window_hours),
     ).fetchone()
     return int(row["inside"]), int(row["outside"])
 
