@@ -665,14 +665,19 @@ def _pending_briefs_query(since_iso: str | None) -> tuple[str, tuple[str, ...]]:
     # The date filter is added only when asked for. Written as `? IS NULL OR julianday(...) >= ...`
     # it kept SQLite from seeking on idx_filings_accepted_jd, so every pass walked the whole history
     # of 'now' routes instead of just the window.
+    # With a window, CROSS JOIN pins the join order to start from filings. Left to the planner, a store
+    # without sqlite_stat1 (nothing runs ANALYZE) starts from idx_briefs_route instead and reads every
+    # 'now' route ever stored. Without a window, starting from the briefs is the right plan.
     since_clause = ""
     params: tuple[str, ...] = ()
+    source = "briefs b JOIN filings f USING (accession_no)"
     if since_iso is not None:
         since_clause, params = "AND julianday(f.accepted_at) >= julianday(?)", (since_iso,)
+        source = "filings f CROSS JOIN briefs b USING (accession_no)"
     sql = f"""
         SELECT f.accession_no, f.ticker, f.company, f.items, f.accepted_at, f.url,
                s.materiality, s.event, s.direction, s.surprise, s.materiality_confidence
-        FROM briefs b JOIN filings f USING (accession_no) JOIN scores s USING (accession_no)
+        FROM {source} JOIN scores s USING (accession_no)
         WHERE b.route = 'now' AND trim(COALESCE(b.brief_text, ''), ' ' || char(9, 10, 13)) = ''
           {since_clause}
         ORDER BY s.materiality DESC, julianday(f.accepted_at) DESC, f.accession_no

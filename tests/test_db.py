@@ -178,19 +178,23 @@ def test_pending_briefs_lists_tied_filings_newest_first(conn):
     assert [r["accession_no"] for r in db.pending_briefs(conn, "2026-10-13T00:00:00+00:00")] == expected
 
 
-def test_pending_briefs_since_seeks_on_the_julianday_index(conn):
-    # A history of old 'now' routes (backfills, reroutes) with a few recent ones. With statistics in
-    # place the windowed query should start from the recent filings, not walk every 'now' brief.
+@pytest.mark.parametrize("analyze", [False, True], ids=["no_stats", "analyzed"])
+def test_pending_briefs_since_seeks_on_the_julianday_index(conn, analyze):
+    # A history of old 'now' routes (backfills, reroutes) with a few recent ones. The windowed query
+    # should start from the recent filings, not walk every 'now' brief, whether or not the store has
+    # statistics: nothing in tape runs ANALYZE, so production stores have none.
     for n in range(300):
         f = make_filing(n, accepted_at=f"2026-{1 + n // 30:02d}-{1 + n % 28:02d}T10:00:00-04:00")
         db.upsert_filing(conn, f)
         db.upsert_score(conn, make_score(f.accession_no, 4.0))
         db.set_route(conn, f.accession_no, "now")
-    conn.execute("ANALYZE")
+    if analyze:
+        conn.execute("ANALYZE")
 
     sql, params = db._pending_briefs_query("2026-10-20T00:00:00+00:00")
     plan = " ".join(r["detail"] for r in conn.execute("EXPLAIN QUERY PLAN " + sql, params))
-    assert "USING INDEX idx_filings_accepted_jd" in plan
+    assert plan.startswith("SEARCH f USING INDEX idx_filings_accepted_jd")
+    assert "idx_briefs_route" not in plan
 
 
 def test_pending_briefs_without_since_has_no_date_filter():
