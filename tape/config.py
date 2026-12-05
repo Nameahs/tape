@@ -134,7 +134,8 @@ class Thresholds:
 
         route() checks brief_now first, so a digest bar at or above it empties the digest band, and a
         surprise bar at or above it means the surprise rule never decides anything, as does a surprise
-        cutoff of 1, since route() needs a surprise strictly above it. All are legal (a digest bar at
+        cutoff of 1, since route() needs a surprise strictly above it. A boilerplate cutoff of 0 logs nearly
+        everything. All are legal (a digest bar at
         brief-now is how you turn the digest off), but done by accident they look like a run of quiet days,
         so the caller warns rather than refuses. An event is only reported when its own overrides cause
         the problem; one the global cutoffs already cause is reported once.
@@ -165,6 +166,11 @@ def _unreachable(t: Thresholds, event: str, overridden: set[str]) -> list[str]:
     if (not event or "surprise" in overridden) and t.surprise >= 1.0:
         out.append(f"{var('surprise')} ({t.surprise:g}) is at or above 1, the highest surprise Jev returns: "
                    f"the surprise rule can never brief a filing{where}")
+    # route() logs anything with boilerplate strictly above the cutoff, so 0 logs nearly every filing. It reads
+    # like "filter off", which is 1.
+    if (not event or "boilerplate" in overridden) and t.boilerplate <= 0.0:
+        out.append(f"{var('boilerplate')} ({t.boilerplate:g}) logs every filing with any boilerplate score, "
+                   f"which is nearly all of them{where}; set it to 1 to turn the boilerplate filter off")
     return out
 
 
