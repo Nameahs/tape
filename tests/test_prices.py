@@ -9,7 +9,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tape.evaluate import YFinancePrices
+from tape import db
+from tape.evaluate import MARKET, PricesUnavailable, YFinancePrices, compute_outcomes
+from tests.conftest import make_filing, make_score
 
 START, END = date(2026, 10, 5), date(2026, 10, 7)
 INDEX = pd.DatetimeIndex(["2026-10-05", "2026-10-06", "2026-10-07"], name="Date")
@@ -91,3 +93,31 @@ def test_missing_closes_stay_nan(download):
     closes = YFinancePrices().closes(["AAPL", "SPY"], START, END)
 
     assert np.isnan(closes.at[date(2026, 10, 6), "AAPL"])
+
+
+@pytest.mark.parametrize(
+    "empty",
+    [
+        None,
+        pd.DataFrame(),  # no columns at all
+        _multi({"AAPL": [], "SPY": []}, index=pd.DatetimeIndex([], name="Date")),  # columns but no rows
+    ],
+    ids=["none", "no-columns", "no-rows"],
+)
+def test_an_empty_download_is_an_empty_frame(download, empty):
+    # Every ticker failed. Before, a frame with no columns raised KeyError('Close').
+    download.result = empty
+
+    closes = YFinancePrices().closes(["AAPL", "SPY"], START, END)
+
+    assert closes.empty
+
+
+def test_an_empty_download_says_the_market_prices_are_missing(conn, download):
+    download.result = pd.DataFrame()
+    f = make_filing(1, ticker="EXMP", accepted_at="2026-10-07T08:00:00-04:00")
+    db.upsert_filing(conn, f)
+    db.upsert_score(conn, make_score(f.accession_no, 3.0))
+
+    with pytest.raises(PricesUnavailable, match=f"no {MARKET} prices"):
+        compute_outcomes(conn, YFinancePrices(), today=date(2026, 10, 14))
