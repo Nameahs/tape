@@ -302,8 +302,11 @@ def test_format_stats_omits_feed_gap_line_without_gaps(conn):
 NOW = datetime(2026, 10, 16, 20, 0, tzinfo=UTC)
 
 
-def _routed(conn, n, accepted_at, route="digest", digested_at=None):
-    _add(conn, n, accepted_at, score=3.5, route=route)
+def _routed(conn, n, accepted_at, route="digest", digested_at=None, scored_at=None):
+    # By default scored a few minutes after acceptance, as a scheduled pass does.
+    if scored_at is None:
+        scored_at = (datetime.fromisoformat(accepted_at) + timedelta(minutes=5)).astimezone(UTC).isoformat()
+    _add(conn, n, accepted_at, score=3.5, route=route, scored_at=scored_at)
     if digested_at:
         db.mark_digested(conn, [make_filing(n).accession_no], digested_at)
         conn.commit()
@@ -345,6 +348,40 @@ def test_reports_undigested_filings_past_the_digest_window(conn):
     # The inside count is exactly what the next digest lists.
     cutoff = (NOW - timedelta(hours=120)).isoformat()
     assert len(db.digest_since(conn, cutoff)) == s.undigested
+
+
+def test_backfilled_filings_past_the_digest_window_are_not_reported_as_dropped(conn):
+    # A backfill run today routes filings from weeks ago: history, which no digest was meant to list.
+    _routed(conn, 1, "2026-09-01T09:30:00-04:00", scored_at="2026-10-16T14:00:00Z")
+    _routed(conn, 2, "2026-10-01T16:05:00-04:00", route="now", scored_at="2026-10-16T14:01:00Z")
+
+    s = collect(conn, days=1, today=TODAY, digest_window_hours=120, now=NOW)
+
+    assert (s.undigested, s.undigested_expired) == (0, 0)
+    assert "digest" not in format_stats(s).splitlines()[-1]
+
+
+def test_filing_routed_by_a_pass_during_a_digest_outage_is_still_reported(conn):
+    # Scored minutes after acceptance, a week ago; the digests since then never ran.
+    _routed(conn, 1, "2026-10-09T09:30:00-04:00")
+    # Backfilled today: inside the window, so the next digest lists it and it counts as undigested.
+    _routed(conn, 2, "2026-10-14T09:30:00-04:00", scored_at="2026-10-16T14:00:00Z")
+    # Backfilled today but older than the window: not counted.
+    _routed(conn, 3, "2026-10-05T09:30:00-04:00", scored_at="2026-10-16T14:00:00Z")
+
+    s = collect(conn, days=1, today=TODAY, digest_window_hours=120, now=NOW)
+
+    assert (s.undigested, s.undigested_expired) == (1, 1)
+
+
+def test_filing_scored_just_inside_the_window_counts_as_dropped(conn):
+    # Jev was down for most of the window, but the filing was routed while a digest could still list it.
+    _routed(conn, 1, "2026-10-09T09:30:00-04:00", scored_at="2026-10-14T13:00:00Z")  # 119.5h after
+    _routed(conn, 2, "2026-10-09T09:30:00-04:00", scored_at="2026-10-14T14:00:00Z")  # 120.5h after
+
+    s = collect(conn, days=1, today=TODAY, digest_window_hours=120, now=NOW)
+
+    assert (s.undigested, s.undigested_expired) == (0, 1)
 
 
 def test_undigested_counts_are_skipped_without_a_digest_window(conn):

@@ -164,7 +164,8 @@ def collect(conn: sqlite3.Connection, days: int = 7, today: date | None = None, 
 
     With `digest_window_hours`, also counts routed filings no digest has reported, split at that many
     hours before `now` (the digest's lookback), so a delivery outage that outlasts it doesn't drop
-    filings silently.
+    filings silently. Backfilled history, scored after it had already left that window, is not counted as
+    dropped (see db.undigested_counts).
     """
     if days < 1:
         raise ValueError("days must be at least 1")
@@ -197,7 +198,7 @@ def collect(conn: sqlite3.Connection, days: int = 7, today: date | None = None, 
     undigested = expired = 0
     if digest_window_hours is not None:
         cutoff = now - timedelta(hours=digest_window_hours)
-        undigested, expired = db.undigested_counts(conn, cutoff.isoformat())
+        undigested, expired = db.undigested_counts(conn, cutoff.isoformat(), digest_window_hours)
     return Stats(days=[buckets[k] for k in sorted(buckets)], spend_usd=float(spend["cost"]), calls=int(spend["n"]),
                  cost_unknown=int(spend["unknown"]),
                  given_up=len(db.given_up(conn)), fetch_given_up=len(db.fetch_given_up(conn)),
