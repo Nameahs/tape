@@ -918,6 +918,33 @@ def test_failed_pass_records_error_and_reraises(conn):
     assert run["finished_at"] and run["error"] == "ConnectionError: EDGAR unreachable"
 
 
+def _locked_finish_run(monkeypatch):
+    def locked(*_a, **_kw):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr("tape.pipeline.db.finish_run", locked)
+
+
+def test_unrecordable_run_does_not_fail_a_good_pass(conn, monkeypatch, caplog):
+    _locked_finish_run(monkeypatch)
+    with pipeline.recorded(conn, "pass") as stats:
+        stats.scored = 2
+    assert stats.scored == 2
+    assert "could not record run" in caplog.text
+    assert "database is locked" in caplog.text
+
+
+def test_unrecordable_run_keeps_the_pass_own_exception(conn, monkeypatch, caplog):
+    _locked_finish_run(monkeypatch)
+    blocked = EdgarBlockedError("blocked", request=httpx.Request("GET", FEED_URL), response=httpx.Response(403))
+    with pytest.raises(EdgarBlockedError) as raised:
+        with pipeline.recorded(conn, "pass"):
+            raise blocked
+    # The CLI prints its one-line "EDGAR is blocking requests" message only for this exception type.
+    assert raised.value is blocked
+    assert "could not record run" in caplog.text
+
+
 def test_interrupted_scoring_keeps_scores_already_returned(conn, monkeypatch):
     """A kill partway through a batch must not throw away (and re-bill) filings Jev already scored."""
     stored = threading.Event()
