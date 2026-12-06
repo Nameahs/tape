@@ -1308,6 +1308,61 @@ def test_retry_truncated_with_edgar_down_still_exits_0(tmp_path, monkeypatch, ca
         assert conn.execute("SELECT cut_at_deadline FROM filings").fetchone()[0] == 1
 
 
+@respx.mock
+def test_retry_truncated_with_score_and_fetch_clears_first(tmp_path, monkeypatch, capsys):
+    # The morning job clears given-up filings and re-fetches cut ones in one command, under one lock.
+    from tests.test_edgar import _mock_filing
+
+    path = _edgar_env(tmp_path, monkeypatch)
+    _given_up_store(path)
+    _cut_store(path)
+    _mock_filing(respx)
+
+    assert main(["retry", "--truncated", "--score", "--fetch"]) == 0
+
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == "cleared 1 to score, 1 to fetch; the next pass retries them"
+    assert out[1].startswith("fetched 1 in full")
+    assert _counts(path) == (0, 0)
+
+
+def test_retry_truncated_with_edgar_unreachable_is_tempfail(tmp_path, monkeypatch, capsys):
+    path = _edgar_env(tmp_path, monkeypatch)
+    _cut_store(path)
+
+    def unreachable(*_a, **_k):
+        raise httpx.ConnectTimeout("timed out")
+
+    monkeypatch.setattr("tape.pipeline.refetch_cut", unreachable)
+
+    assert main(["retry", "--truncated"]) == EXIT_TEMPFAIL
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "EDGAR request failed (timed out); try again later\n"
+
+
+@respx.mock
+def test_retry_truncated_reports_filings_left_when_edgar_is_down(tmp_path, monkeypatch, capsys):
+    from tape.pipeline import FETCH_OUTAGE_STOP_AFTER
+
+    path = _edgar_env(tmp_path, monkeypatch)
+    accepted = (datetime.now(UTC) - timedelta(days=1)).isoformat(timespec="seconds")
+    with closing(db.connect(path)) as conn, conn:
+        for n in range(FETCH_OUTAGE_STOP_AFTER + 2):
+            db.upsert_filing(conn, make_filing(200 + n, accepted_at=accepted, truncated=True, cut_at_deadline=True,
+                                               url=f"https://www.sec.gov/Archives/edgar/data/1/{n}-index.htm"))
+    respx.get(url__regex=r"-index\.htm$").respond(503)
+
+    assert main(["retry", "--truncated"]) == 0
+
+    assert capsys.readouterr().out == (
+        f"fetched 0 in full (the next pass scores them again); 0 cut off again, {FETCH_OUTAGE_STOP_AFTER} failed, "
+        "2 not tried (EDGAR looks to be down)\n")
+    with closing(db.connect(path)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM filings WHERE cut_at_deadline = 1").fetchone()[0] == (
+            FETCH_OUTAGE_STOP_AFTER + 2)
+
+
 def test_retry_truncated_unknown_accession_is_an_error(tmp_path, monkeypatch, capsys):
     path = tmp_path / "t.db"
     monkeypatch.setenv("TAPE_DB_PATH", str(path))
