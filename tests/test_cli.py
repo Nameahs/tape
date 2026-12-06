@@ -1522,3 +1522,66 @@ def test_malformed_accession_numbers_are_usage_errors(argv, tmp_path, monkeypatc
     assert exc.value.code == 2
     assert "expected an accession number like 0000320193-26-000101" in capsys.readouterr().err
     assert not path.exists()
+
+
+@respx.mock
+def test_run_prints_its_summary_and_exits_0(tmp_path, monkeypatch, capsys):
+    # The job log and the agent read this one line to see what a pass did.
+    from tests.test_edgar import FIX, _mock_filing
+
+    path = _edgar_env(tmp_path, monkeypatch)
+    respx.get(FEED_URL).respond(200, text=(FIX / "feed.atom").read_text())
+    _mock_filing(respx)
+
+    assert main(["run"]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out.startswith("discovered=1 fetched=1 errors=0 scored=1 now=1 digest=0 log=0 cost=$")
+    assert captured.out.count("\n") == 1
+    (run,) = _runs(path)
+    assert run["kind"] == "pass" and run["error"] is None
+
+
+@respx.mock
+def test_backfill_prints_its_summary_and_exits_0(tmp_path, monkeypatch, capsys):
+    from tests.test_edgar import FIX, _mock_filing
+
+    path = _edgar_env(tmp_path, monkeypatch)
+    respx.get(url__regex=r"/daily-index/").respond(200, text=(FIX / "form.idx").read_text())
+    _mock_filing(respx)
+
+    assert main(["backfill", "--days", "1"]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out.startswith("discovered=1 fetched=1 errors=0 scored=1 ")
+    (run,) = _runs(path)
+    assert run["kind"] == "backfill" and run["error"] is None
+
+
+class _WeekdayPrices:
+    """Closes on every weekday of the requested window: SPY flat, the stock down 1% a day."""
+
+    def closes(self, tickers, start, end):
+        days = [d.date() for d in pd.bdate_range(start, end)]
+        data = {"SPY": [100.0] * len(days), "EXMP": [50.0 * 0.99 ** i for i in range(len(days))]}
+        return pd.DataFrame({t: data[t] for t in tickers if t in data}, index=days)
+
+
+def test_evaluate_prints_how_many_outcomes_it_added(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    accepted = (datetime.now(ZoneInfo("America/New_York")) - timedelta(days=10)).replace(hour=12)
+    f = make_filing(1, accepted_at=accepted.isoformat(timespec="seconds"))
+    with closing(db.connect(path)) as conn, conn:
+        db.upsert_filing(conn, f)
+        db.upsert_score(conn, make_score(f.accession_no))
+    monkeypatch.setattr("tape.evaluate.YFinancePrices", _WeekdayPrices)
+
+    assert main(["evaluate", "--out", str(tmp_path / "eval.json")]) == 0
+
+    assert "outcomes added: 1\n" in capsys.readouterr().out
+    with closing(db.connect(path)) as conn:
+        (ar,) = conn.execute("SELECT abnormal_return FROM outcomes").fetchone()
+    assert ar == pytest.approx(-0.01)
