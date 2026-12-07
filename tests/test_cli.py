@@ -1603,6 +1603,9 @@ def test_backfill_prints_its_summary_and_exits_0(tmp_path, monkeypatch, capsys):
     from tests.test_edgar import FIX, _mock_filing
 
     path = _edgar_env(tmp_path, monkeypatch)
+    # A one-day backfill reads yesterday's index, which a Sunday or Monday run would skip as a
+    # weekend; pin today to the Wednesday after the fixture's filing date.
+    monkeypatch.setattr("tape.pipeline.today_et", lambda now=None: date(2026, 10, 14))
     respx.get(url__regex=r"/daily-index/").respond(200, text=(FIX / "form.idx").read_text())
     _mock_filing(respx)
 
