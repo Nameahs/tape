@@ -25,6 +25,7 @@ from tape.edgar import (
     NotAnIndexPageError,
     Throttle,
     decode_document,
+    is_block_page,
     is_cut_off,
     is_outage,
     is_partial,
@@ -404,6 +405,21 @@ def test_plain_403_is_an_ordinary_status_error():
     with pytest.raises(httpx.HTTPStatusError) as exc:
         Edgar("ua", per_second=1000).latest_8k()
     assert not isinstance(exc.value, EdgarBlockedError)
+
+
+def _undecodable(_content: bytes) -> str:
+    raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+
+def test_block_page_needs_a_readable_body():
+    """A 403 whose body can't be read as text is an ordinary 403, not a crash in the error path."""
+    assert is_block_page(httpx.Response(403, text=RATE_LIMIT_PAGE))
+    unread = httpx.Response(403, stream=httpx.ByteStream(RATE_LIMIT_PAGE.encode()))
+    assert not is_block_page(unread)
+    undecodable = httpx.Response(403, content=b"\xff" + RATE_LIMIT_PAGE.encode(), default_encoding=_undecodable)
+    assert not is_block_page(undecodable)
+    # Only a 403 is ever a block page, whatever it says.
+    assert not is_block_page(httpx.Response(429, text=RATE_LIMIT_PAGE))
 
 
 @respx.mock
