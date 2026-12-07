@@ -570,6 +570,28 @@ def test_unreadable_failure_stamp_is_ignored(tmp_path):
 
 
 @respx.mock
+def test_failure_stamp_that_cannot_be_removed_does_not_fail_the_refresh(tmp_path, monkeypatch, caplog):
+    # A read-only cache folder: the fresh map is kept for this pass and the leftover stamp only logs.
+    now = time.time()
+    _stale_cache(tmp_path, now)
+    stamp = tmp_path / "company_tickers.json.failed"
+    stamp.write_text(repr(now - TICKERS_STALE_RETRY_AFTER - 1))
+    real_unlink = Path.unlink
+
+    def unlink(self, *args, **kwargs):
+        if self == stamp:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    route = respx.get(TICKERS_URL).respond(200, text=_tickers_text())
+    assert Edgar("ua", per_second=1000, cache_dir=tmp_path).ticker_for("0000000001") == "EXMP"
+    assert route.call_count == 1
+    assert stamp.exists()
+    assert "could not clear the ticker refresh failure stamp" in caplog.text
+
+
+@respx.mock
 def test_failure_stamp_does_not_block_a_cold_cache(tmp_path, monkeypatch):
     # With no cached map there is nothing to fall back on, so the stamp must not stop a download.
     (tmp_path / "company_tickers.json.failed").write_text(repr(time.time()))
