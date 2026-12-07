@@ -1,5 +1,6 @@
 import json
 import warnings
+from dataclasses import replace
 from datetime import date, datetime
 
 import numpy as np
@@ -193,6 +194,7 @@ class GappyPrices:
         data = {
             "SPY": [100, 101, 101, 101, 101, 101],
             "EXMP": [50, 50, np.nan, 55, 55, 55],     # no close on Oct 7
+            "OTHR": [20, 20, 20, 22, 22, 22],         # +10% on Oct 8
         }
         return pd.DataFrame({t: data[t] for t in tickers if t in data}, index=DAYS)
 
@@ -200,11 +202,42 @@ class GappyPrices:
 def test_compute_outcomes_skips_a_day_after_a_missing_close(conn):
     # Event day Oct 8 follows a day with no EXMP close. Filling the gap would book the two-day
     # move from Oct 6 (+10%) as Oct 8's return; with no prior close there is no one-day return.
-    f = make_filing(1, accepted_at="2026-10-07T17:00:00-04:00")
+    # A filing from another company on the same day still gets its outcome.
+    gap = make_filing(1, accepted_at="2026-10-07T17:00:00-04:00")
+    ok = make_filing(2, ticker="OTHR", accepted_at="2026-10-07T17:00:00-04:00")
+    for f in (gap, ok):
+        db.upsert_filing(conn, f)
+        db.upsert_score(conn, make_score(f.accession_no))
+    assert compute_outcomes(conn, GappyPrices(), today=TODAY) == 1
+    rows = conn.execute("SELECT accession_no, event_day, stock_return FROM outcomes").fetchall()
+    assert [(r["accession_no"], r["event_day"]) for r in rows] == [(ok.accession_no, "2026-10-08")]
+    assert rows[0]["stock_return"] == pytest.approx(0.10)
+    # The gap doesn't heal on a later run: the outcome stays unwritten rather than wrong.
+    assert compute_outcomes(conn, GappyPrices(), today=TODAY) == 0
+
+
+class MarketGapPrices:
+    def closes(self, tickers, start, end):
+        data = {
+            "SPY": [100, 100, np.nan, 102, 102, 102],  # no market close on Oct 7
+            "EXMP": [50, 50, 48, 45, 45, 45],
+        }
+        return pd.DataFrame({t: data[t] for t in tickers if t in data}, index=DAYS)
+
+
+def test_compute_outcomes_treats_a_missing_market_close_as_a_closed_day(conn):
+    # Without SPY there's no market return to subtract, so Oct 7 drops out of the calendar: the
+    # filing lands on Oct 8 and both returns run from Oct 6's close, over the same two days.
+    # EXMP's own Oct 7 close is not used, so the stock and market legs stay aligned.
+    f = make_filing(1, accepted_at="2026-10-06T17:00:00-04:00")
     db.upsert_filing(conn, f)
     db.upsert_score(conn, make_score(f.accession_no))
-    assert compute_outcomes(conn, GappyPrices()) == 0
-    assert conn.execute("SELECT COUNT(*) FROM outcomes").fetchone()[0] == 0
+    assert compute_outcomes(conn, MarketGapPrices(), today=TODAY) == 1
+    row = conn.execute("SELECT * FROM outcomes").fetchone()
+    assert row["event_day"] == "2026-10-08"
+    assert row["stock_return"] == pytest.approx(-0.10)
+    assert row["market_return"] == pytest.approx(0.02)
+    assert row["abnormal_return"] == pytest.approx(-0.12)
 
 
 def _frame(signal: float, n: int = 400, seed: int = 1) -> pd.DataFrame:
@@ -323,6 +356,28 @@ def test_format_report_says_how_many_moves_were_capped():
     text = format_report(r)
     assert f"{r.capped:,} filings capped" in text and "99th percentile" in text
     assert json.loads(r.to_json())["capped"] == r.capped
+
+
+def test_format_report_without_a_cap_says_means_are_uncapped():
+    # A Report built without a winsorizing pass (the dataclass default) has no cap to describe.
+    r = replace(evaluate(_frame(signal=1.0, n=100)), abs_ar_cap=float("nan"), capped=0)
+    text = format_report(r)
+    assert "Means use uncapped |abnormal return|" in text
+    assert "percentile" not in text and "nan" not in text
+
+
+def test_format_report_says_ci_na_when_nothing_moved():
+    # A small store where every outcome is flat: no bootstrap sample has a bottom half that moved,
+    # so the interval is undefined along with the ratio it brackets.
+    df = _frame(signal=1.0, n=MIN_OUTCOMES)
+    df["abs_ar"] = df["abnormal_return"] = 0.0
+    r = evaluate(df)
+    assert np.isnan(r.gap_ci_low) and np.isnan(r.gap_ci_high)
+    text = format_report(r)
+    assert "= n/a  (90% CI n/a; random n/a)" in text
+    assert "0 filings capped" in text
+    assert "nan" not in text
+    assert _strict_loads(r.to_json())["gap_ci_low"] is None
 
 
 def test_bootstrap_ci_narrows_with_more_data():
