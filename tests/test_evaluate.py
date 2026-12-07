@@ -1,5 +1,6 @@
 import json
 import warnings
+from dataclasses import replace
 from datetime import date, datetime
 
 import numpy as np
@@ -355,6 +356,28 @@ def test_format_report_says_how_many_moves_were_capped():
     text = format_report(r)
     assert f"{r.capped:,} filings capped" in text and "99th percentile" in text
     assert json.loads(r.to_json())["capped"] == r.capped
+
+
+def test_format_report_without_a_cap_says_means_are_uncapped():
+    # A Report built without a winsorizing pass (the dataclass default) has no cap to describe.
+    r = replace(evaluate(_frame(signal=1.0, n=100)), abs_ar_cap=float("nan"), capped=0)
+    text = format_report(r)
+    assert "Means use uncapped |abnormal return|" in text
+    assert "percentile" not in text and "nan" not in text
+
+
+def test_format_report_says_ci_na_when_nothing_moved():
+    # A small store where every outcome is flat: no bootstrap sample has a bottom half that moved,
+    # so the interval is undefined along with the ratio it brackets.
+    df = _frame(signal=1.0, n=MIN_OUTCOMES)
+    df["abs_ar"] = df["abnormal_return"] = 0.0
+    r = evaluate(df)
+    assert np.isnan(r.gap_ci_low) and np.isnan(r.gap_ci_high)
+    text = format_report(r)
+    assert "= n/a  (90% CI n/a; random n/a)" in text
+    assert "0 filings capped" in text
+    assert "nan" not in text
+    assert _strict_loads(r.to_json())["gap_ci_low"] is None
 
 
 def test_bootstrap_ci_narrows_with_more_data():
