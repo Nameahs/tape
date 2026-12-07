@@ -193,6 +193,7 @@ class GappyPrices:
         data = {
             "SPY": [100, 101, 101, 101, 101, 101],
             "EXMP": [50, 50, np.nan, 55, 55, 55],     # no close on Oct 7
+            "OTHR": [20, 20, 20, 22, 22, 22],         # +10% on Oct 8
         }
         return pd.DataFrame({t: data[t] for t in tickers if t in data}, index=DAYS)
 
@@ -200,11 +201,19 @@ class GappyPrices:
 def test_compute_outcomes_skips_a_day_after_a_missing_close(conn):
     # Event day Oct 8 follows a day with no EXMP close. Filling the gap would book the two-day
     # move from Oct 6 (+10%) as Oct 8's return; with no prior close there is no one-day return.
-    f = make_filing(1, accepted_at="2026-10-07T17:00:00-04:00")
-    db.upsert_filing(conn, f)
-    db.upsert_score(conn, make_score(f.accession_no))
-    assert compute_outcomes(conn, GappyPrices()) == 0
-    assert conn.execute("SELECT COUNT(*) FROM outcomes").fetchone()[0] == 0
+    # A filing from another company on the same day still gets its outcome.
+    gap = make_filing(1, accepted_at="2026-10-07T17:00:00-04:00")
+    ok = make_filing(2, ticker="OTHR", accepted_at="2026-10-07T17:00:00-04:00")
+    for f in (gap, ok):
+        db.upsert_filing(conn, f)
+        db.upsert_score(conn, make_score(f.accession_no))
+    assert compute_outcomes(conn, GappyPrices(), today=TODAY) == 1
+    rows = conn.execute("SELECT accession_no, event_day, stock_return FROM outcomes").fetchall()
+    assert [(r["accession_no"], r["event_day"]) for r in rows] == [(ok.accession_no, "2026-10-08")]
+    assert rows[0]["stock_return"] == pytest.approx(0.10)
+    # The gap doesn't heal on a later run: the outcome stays unwritten rather than wrong.
+    assert compute_outcomes(conn, GappyPrices(), today=TODAY) == 0
+
 
 
 def _frame(signal: float, n: int = 400, seed: int = 1) -> pd.DataFrame:
