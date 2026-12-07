@@ -215,6 +215,29 @@ def test_compute_outcomes_skips_a_day_after_a_missing_close(conn):
     assert compute_outcomes(conn, GappyPrices(), today=TODAY) == 0
 
 
+class MarketGapPrices:
+    def closes(self, tickers, start, end):
+        data = {
+            "SPY": [100, 100, np.nan, 102, 102, 102],  # no market close on Oct 7
+            "EXMP": [50, 50, 48, 45, 45, 45],
+        }
+        return pd.DataFrame({t: data[t] for t in tickers if t in data}, index=DAYS)
+
+
+def test_compute_outcomes_treats_a_missing_market_close_as_a_closed_day(conn):
+    # Without SPY there's no market return to subtract, so Oct 7 drops out of the calendar: the
+    # filing lands on Oct 8 and both returns run from Oct 6's close, over the same two days.
+    # EXMP's own Oct 7 close is not used, so the stock and market legs stay aligned.
+    f = make_filing(1, accepted_at="2026-10-06T17:00:00-04:00")
+    db.upsert_filing(conn, f)
+    db.upsert_score(conn, make_score(f.accession_no))
+    assert compute_outcomes(conn, MarketGapPrices(), today=TODAY) == 1
+    row = conn.execute("SELECT * FROM outcomes").fetchone()
+    assert row["event_day"] == "2026-10-08"
+    assert row["stock_return"] == pytest.approx(-0.10)
+    assert row["market_return"] == pytest.approx(0.02)
+    assert row["abnormal_return"] == pytest.approx(-0.12)
+
 
 def _frame(signal: float, n: int = 400, seed: int = 1) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
