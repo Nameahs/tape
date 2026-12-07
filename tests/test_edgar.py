@@ -25,6 +25,7 @@ from tape.edgar import (
     NotAnIndexPageError,
     Throttle,
     decode_document,
+    is_block_page,
     is_cut_off,
     is_outage,
     is_partial,
@@ -121,6 +122,18 @@ def test_parse_index_page_falls_back_to_the_first_other_ex99(doc_type):
 def test_parse_index_page_accepts_a_padded_press_release_type():
     html = _index_with_exhibits(_doc_row("deck.htm", "EX-99.2"), _doc_row("pr.htm", "EX-99.01"))
     assert parse_index_page(html, INDEX).exhibit_type == "EX-99.01"
+
+
+@pytest.mark.parametrize("link_cell", [
+    "<td>ex991.htm</td>",
+    '<td><a href="">ex991.htm</a></td>',
+    "<td><a>ex991.htm</a></td>",
+], ids=["no-link", "empty-href", "no-href"])
+def test_parse_index_page_skips_a_document_row_without_a_link(link_cell):
+    linkless = f"<tr><td>2</td><td>PRESS RELEASE</td>{link_cell}<td>EX-99.1</td><td>12000</td></tr>"
+    page = parse_index_page(_index_with_exhibits(linkless, _doc_row("deck.htm", "EX-99.2")), INDEX)
+    assert (page.exhibit_type, page.exhibit_url) == ("EX-99.2", f"{FOLDER}/deck.htm")
+    assert page.main_url == f"{FOLDER}/exmp-20261013.htm"
 
 
 def test_parse_index_page_without_an_exhibit():
@@ -406,6 +419,21 @@ def test_plain_403_is_an_ordinary_status_error():
     assert not isinstance(exc.value, EdgarBlockedError)
 
 
+def _undecodable(_content: bytes) -> str:
+    raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+
+def test_block_page_needs_a_readable_body():
+    """A 403 whose body can't be read as text is an ordinary 403, not a crash in the error path."""
+    assert is_block_page(httpx.Response(403, text=RATE_LIMIT_PAGE))
+    unread = httpx.Response(403, stream=httpx.ByteStream(RATE_LIMIT_PAGE.encode()))
+    assert not is_block_page(unread)
+    undecodable = httpx.Response(403, content=b"\xff" + RATE_LIMIT_PAGE.encode(), default_encoding=_undecodable)
+    assert not is_block_page(undecodable)
+    # Only a 403 is ever a block page, whatever it says.
+    assert not is_block_page(httpx.Response(429, text=RATE_LIMIT_PAGE))
+
+
 @respx.mock
 def test_daily_index_missing_is_none():
     respx.get("https://www.sec.gov/Archives/edgar/daily-index/2026/QTR4/form.20261011.idx").respond(404)
@@ -539,6 +567,28 @@ def test_unreadable_failure_stamp_is_ignored(tmp_path):
     route = respx.get(TICKERS_URL).respond(200, text=_tickers_text())
     assert Edgar("ua", per_second=1000, cache_dir=tmp_path).ticker_for("0000000001") == "EXMP"
     assert route.call_count == 1
+
+
+@respx.mock
+def test_failure_stamp_that_cannot_be_removed_does_not_fail_the_refresh(tmp_path, monkeypatch, caplog):
+    # A read-only cache folder: the fresh map is kept for this pass and the leftover stamp only logs.
+    now = time.time()
+    _stale_cache(tmp_path, now)
+    stamp = tmp_path / "company_tickers.json.failed"
+    stamp.write_text(repr(now - TICKERS_STALE_RETRY_AFTER - 1))
+    real_unlink = Path.unlink
+
+    def unlink(self, *args, **kwargs):
+        if self == stamp:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    route = respx.get(TICKERS_URL).respond(200, text=_tickers_text())
+    assert Edgar("ua", per_second=1000, cache_dir=tmp_path).ticker_for("0000000001") == "EXMP"
+    assert route.call_count == 1
+    assert stamp.exists()
+    assert "could not clear the ticker refresh failure stamp" in caplog.text
 
 
 @respx.mock
