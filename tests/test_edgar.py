@@ -124,6 +124,18 @@ def test_parse_index_page_accepts_a_padded_press_release_type():
     assert parse_index_page(html, INDEX).exhibit_type == "EX-99.01"
 
 
+@pytest.mark.parametrize("link_cell", [
+    "<td>ex991.htm</td>",
+    '<td><a href="">ex991.htm</a></td>',
+    "<td><a>ex991.htm</a></td>",
+], ids=["no-link", "empty-href", "no-href"])
+def test_parse_index_page_skips_a_document_row_without_a_link(link_cell):
+    linkless = f"<tr><td>2</td><td>PRESS RELEASE</td>{link_cell}<td>EX-99.1</td><td>12000</td></tr>"
+    page = parse_index_page(_index_with_exhibits(linkless, _doc_row("deck.htm", "EX-99.2")), INDEX)
+    assert (page.exhibit_type, page.exhibit_url) == ("EX-99.2", f"{FOLDER}/deck.htm")
+    assert page.main_url == f"{FOLDER}/exmp-20261013.htm"
+
+
 def test_parse_index_page_without_an_exhibit():
     page = parse_index_page(_index_with_exhibits(), INDEX)
     assert (page.exhibit_type, page.exhibit_url) == (None, None)
