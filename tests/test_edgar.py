@@ -592,6 +592,38 @@ def test_failure_stamp_that_cannot_be_removed_does_not_fail_the_refresh(tmp_path
 
 
 @respx.mock
+def test_unwritable_ticker_cache_keeps_the_map_for_the_pass(tmp_path, monkeypatch, caplog):
+    # A read-only or full cache folder: the downloaded map is still used from memory, and the same
+    # Edgar doesn't download it again for every filing in the pass.
+    def fail(path, text):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr("tape.edgar.write_atomic", fail)
+    route = respx.get(TICKERS_URL).respond(200, text=_tickers_text())
+    edgar = Edgar("ua", per_second=1000, cache_dir=tmp_path)
+    assert edgar.ticker_for("0000000001") == "EXMP"
+    assert edgar.ticker_for("0000000001") == "EXMP"
+    assert route.call_count == 1
+    assert not (tmp_path / "company_tickers.json").exists()
+    assert "could not write ticker cache" in caplog.text
+
+
+@respx.mock
+def test_unwritable_failure_stamp_still_falls_back_to_the_stale_cache(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr("tape.edgar.time.sleep", lambda s: None)
+    _stale_cache(tmp_path, time.time())
+
+    def fail(path, text):
+        raise OSError(28, "No space left on device", str(path))
+
+    monkeypatch.setattr("tape.edgar.write_atomic", fail)
+    respx.get(TICKERS_URL).respond(503)
+    assert Edgar("ua", per_second=1000, cache_dir=tmp_path).ticker_for("0000000001") == "OLD"
+    assert not (tmp_path / "company_tickers.json.failed").exists()
+    assert "could not write ticker cache" in caplog.text
+
+
+@respx.mock
 def test_failure_stamp_does_not_block_a_cold_cache(tmp_path, monkeypatch):
     # With no cached map there is nothing to fall back on, so the stamp must not stop a download.
     (tmp_path / "company_tickers.json.failed").write_text(repr(time.time()))

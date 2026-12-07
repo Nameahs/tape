@@ -77,6 +77,22 @@ def test_folder_that_cannot_be_synced_does_not_fail_the_write(tmp_path, monkeypa
     assert os.listdir(tmp_path) == ["b.txt"]
 
 
+def test_folder_that_cannot_be_opened_does_not_fail_the_write(tmp_path, monkeypatch):
+    # Some platforms and filesystems refuse os.open on a folder; the file is already in place by then.
+    path = tmp_path / "b.txt"
+    real_open = os.open
+
+    def open_(target, flags, *args, **kwargs):
+        if os.fspath(target) == os.fspath(tmp_path):
+            raise PermissionError(13, "Permission denied", os.fspath(target))
+        return real_open(target, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", open_)
+    write_atomic(path, "hello")
+    assert path.read_text() == "hello"
+    assert os.listdir(tmp_path) == ["b.txt"]
+
+
 def test_failed_fsync_keeps_previous_file(tmp_path, monkeypatch):
     path = tmp_path / "b.txt"
     path.write_text("old")
