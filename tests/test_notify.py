@@ -5,6 +5,7 @@ import pytest
 import respx
 
 from tape import notify
+from tape.config import ConfigError
 from tape.notify import API, MAX_ATTEMPTS, RETRY_STATUSES, PartialSend, chunks, send_telegram
 
 
@@ -83,6 +84,41 @@ def test_send_telegram_strips_whitespace_from_env_credentials(monkeypatch):
     route = respx.post(API.format(token="123:ABC")).respond(200, json={"ok": True})
     send_telegram("hi", client=httpx.Client())
     assert json.loads(route.calls[0].request.content)["chat_id"] == "-10042"
+
+
+def _recording_client(requests: list[httpx.Request]) -> httpx.Client:
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(404, json={"ok": False, "description": "Not Found"})
+
+    return httpx.Client(transport=httpx.MockTransport(handle))
+
+
+@pytest.mark.parametrize("missing", ["TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID"])
+@pytest.mark.parametrize("blank", [None, "", " \n"])
+def test_send_telegram_refuses_a_missing_credential_before_any_request(monkeypatch, missing, blank):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "T")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "42")
+    if blank is None:
+        monkeypatch.delenv(missing)
+    else:
+        monkeypatch.setenv(missing, blank)
+    requests = []
+    client = _recording_client(requests)
+    with pytest.raises(ConfigError, match=f"^{missing} is not set$"):
+        send_telegram("hi", client=client)
+    assert requests == []
+
+
+@pytest.mark.parametrize("arg", ["token", "chat_id"])
+def test_send_telegram_refuses_a_blank_credential_passed_in(monkeypatch, arg):
+    # A whitespace-only argument isn't replaced by the environment: it's truthy, so it is what was asked for.
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "T")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "42")
+    requests = []
+    with pytest.raises(ConfigError, match="is not set"):
+        send_telegram("hi", client=_recording_client(requests), **{arg: "  "})
+    assert requests == []
 
 
 @pytest.fixture
