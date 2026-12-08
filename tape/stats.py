@@ -53,6 +53,12 @@ ERROR_PREVIEW_CHARS = 120
 # A run with no finished_at that started longer ago than this was killed or crashed rather than still going.
 UNFINISHED_GRACE = timedelta(hours=1)
 
+# The newest run of any kind, for collect(run_in_progress=True): the pipeline lock lets only one run go at a time, so
+# while it is held the newest run is the live one. Same index walk as LAST_PASS_SQL.
+NEWEST_RUN_SQL = """
+SELECT started_at, finished_at FROM runs ORDER BY julianday(started_at) DESC LIMIT 1
+"""
+
 # Most recent scheduled pass, inside the window or not: a schedule that stopped firing shows up as a stale
 # time here even while older runs still fill the window. Backfills are run by hand, so they don't count.
 # SQLite walks idx_runs_started_jd newest first and stops at the first pass, so the occasional backfill row
@@ -153,7 +159,8 @@ class Stats:
 
 
 def collect(conn: sqlite3.Connection, days: int = 7, today: date | None = None, *,
-            digest_window_hours: int | None = None, now: datetime | None = None) -> Stats:
+            digest_window_hours: int | None = None, now: datetime | None = None,
+            run_in_progress: bool = False) -> Stats:
     """Filings, scores and routes for the last `days` days (today included), bucketed by EDGAR's
     acceptance date in Eastern time so a filing lands on the day the market saw it.
 
@@ -161,6 +168,8 @@ def collect(conn: sqlite3.Connection, days: int = 7, today: date | None = None, 
     window total is taken from scored_at instead.
 
     `now` (default: the current time) decides which unfinished runs are old enough to count as crashed.
+    `run_in_progress` says a run holds the pipeline lock (lock.is_locked), so the newest run is alive however
+    long it has been going, as a multi-week backfill often is, and isn't counted as crashed.
 
     With `digest_window_hours`, also counts routed filings no digest has reported, split at that many
     hours before `now` (the digest's lookback), so a delivery outage that outlasts it doesn't drop
@@ -193,6 +202,9 @@ def collect(conn: sqlite3.Connection, days: int = 7, today: date | None = None, 
     spend = conn.execute(SPEND_SQL, window).fetchone()
     now = now or datetime.now(UTC)
     runs = conn.execute(RUNS_SQL, ((now - UNFINISHED_GRACE).isoformat(), *window)).fetchone()
+    unfinished = int(runs["unfinished"])
+    if run_in_progress and unfinished:
+        unfinished -= _live_run_counted(conn.execute(NEWEST_RUN_SQL).fetchone(), start_utc, end_utc, now)
     last_pass = conn.execute(LAST_PASS_SQL).fetchone()
     last_error = conn.execute(LAST_ERROR_SQL, window).fetchone() if runs["failed"] else None
     undigested = expired = 0
@@ -204,11 +216,19 @@ def collect(conn: sqlite3.Connection, days: int = 7, today: date | None = None, 
                  given_up=len(db.given_up(conn)), fetch_given_up=len(db.fetch_given_up(conn)),
                  runs=int(runs["n"]), blocked_runs=int(runs["blocked"]), feed_gap_runs=int(runs["feed_gaps"]),
                  missing_index_days=int(runs["missing_days"]), outage_runs=int(runs["outages"]),
-                 unfinished_runs=int(runs["unfinished"]), failed_runs=int(runs["failed"]),
+                 unfinished_runs=unfinished, failed_runs=int(runs["failed"]),
                  last_error=last_error["error"] if last_error else None,
                  last_pass_at=datetime.fromisoformat(last_pass["started_at"]) if last_pass else None, now=now,
                  digest_window_hours=digest_window_hours, undigested=undigested, undigested_expired=expired,
                  truncated=truncated, cut_at_deadline=cut_at_deadline)
+
+
+def _live_run_counted(newest, start_utc: datetime, end_utc: datetime, now: datetime) -> int:
+    """1 if the newest run, known to be alive, is among the ones RUNS_SQL counted as unfinished, else 0."""
+    if newest is None or newest["finished_at"] is not None:
+        return 0
+    started = datetime.fromisoformat(newest["started_at"])
+    return int(start_utc <= started < end_utc and started < now - UNFINISHED_GRACE)
 
 
 def format_stats(s: Stats) -> str:

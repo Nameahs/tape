@@ -257,9 +257,12 @@ def _mark_digested(conn, accessions: list[str], now: datetime) -> int:
 
 
 def cmd_stats(args, settings, conn) -> int:
+    from tape.lock import is_locked
     from tape.stats import collect, format_stats
 
-    print(format_stats(collect(conn, args.days, digest_window_hours=DIGEST_LOOKBACK_HOURS)))
+    # A backfill can run for hours; while it holds the lock its open run isn't a crash.
+    print(format_stats(collect(conn, args.days, digest_window_hours=DIGEST_LOOKBACK_HOURS,
+                               run_in_progress=is_locked(settings.db_path))))
     return 0
 
 

@@ -8,6 +8,7 @@ from tape.stats import (
     FILINGS_SQL,
     LAST_ERROR_SQL,
     LAST_PASS_SQL,
+    NEWEST_RUN_SQL,
     RUNS_SQL,
     SPEND_SQL,
     STALE_AFTER,
@@ -505,6 +506,47 @@ def test_a_run_still_in_progress_is_not_reported_as_unfinished(conn):
     s = collect(conn, days=1, today=TODAY, now=NOW)
     assert s.unfinished_runs == 0
     assert "never finished" not in format_stats(s)
+
+
+def test_a_live_long_backfill_is_not_reported_as_unfinished(conn):
+    # Started three hours ago and still going: only the pipeline lock can tell it from a crash.
+    db.start_run(conn, "backfill", started_at="2026-10-16T13:00:00Z")
+    assert collect(conn, days=1, today=TODAY, now=NOW).unfinished_runs == 1
+    s = collect(conn, days=1, today=TODAY, now=NOW, run_in_progress=True)
+    assert s.unfinished_runs == 0
+    assert "never finished" not in format_stats(s)
+
+
+def test_a_live_run_still_reports_earlier_crashes(conn):
+    db.start_run(conn, "pass", started_at="2026-10-16T12:00:00Z")  # killed
+    db.start_run(conn, "backfill", started_at="2026-10-16T13:00:00Z")  # alive, holding the lock
+    assert collect(conn, days=1, today=TODAY, now=NOW, run_in_progress=True).unfinished_runs == 1
+
+
+def test_a_live_run_excuses_nothing_once_the_newest_run_finished(conn):
+    # The lock can be held by something that records no run (tape retry --truncated); then nothing is live.
+    db.start_run(conn, "pass", started_at="2026-10-16T12:00:00Z")  # killed
+    db.finish_run(conn, db.start_run(conn, "pass", started_at="2026-10-16T13:00:00Z"))
+    assert collect(conn, days=1, today=TODAY, now=NOW, run_in_progress=True).unfinished_runs == 1
+
+
+def test_a_live_run_inside_the_grace_period_is_not_subtracted_twice(conn):
+    db.start_run(conn, "pass", started_at="2026-10-16T12:00:00Z")  # killed
+    db.start_run(conn, "pass", started_at="2026-10-16T15:30:00Z")  # alive and recent: never counted
+    assert collect(conn, days=1, today=TODAY, now=NOW, run_in_progress=True).unfinished_runs == 1
+
+
+def test_a_live_run_outside_the_window_is_not_subtracted(conn):
+    db.start_run(conn, "pass", started_at="2026-10-16T12:00:00Z")  # killed, in the window
+    db.start_run(conn, "backfill", started_at="2026-10-17T14:00:00Z")  # alive, the day after the window
+    later = datetime(2026, 10, 17, 18, 0, tzinfo=UTC)
+    assert collect(conn, days=1, today=TODAY, now=later, run_in_progress=True).unfinished_runs == 1
+
+
+def test_newest_run_query_walks_the_started_index(conn):
+    plan = _plan(conn, NEWEST_RUN_SQL)
+    assert "USING INDEX idx_runs_started_jd" in plan
+    assert "TEMP B-TREE" not in plan
 
 
 @pytest.mark.parametrize(("age", "text"), [
