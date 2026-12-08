@@ -23,6 +23,7 @@ from tape.cli import (
 )
 from tape.edgar import FEED_URL, EdgarBlockedError
 from tape.evaluate import PRICE_LOOKBACK_DAYS
+from tape.lock import pipeline_lock
 from tape.notify import API
 from tests.conftest import make_filing, make_score
 
@@ -193,6 +194,21 @@ def test_stats_command(tmp_path, monkeypatch, capsys):
     assert len(lines) == 1 + 3 + 5  # header, one row per day, total, spend, last pass, no runs, undigested
     # The seeded 'now' filing hasn't gone out in a digest yet; stats uses the digest's own lookback.
     assert lines[-1] == "1 routed filing(s) not yet in a digest"
+
+
+def test_stats_does_not_call_a_run_holding_the_lock_crashed(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    _seed(path)
+    conn = db.connect(path)
+    db.start_run(conn, "backfill", started_at=(datetime.now(UTC) - timedelta(hours=3)).isoformat())
+    conn.close()
+
+    assert main(["stats", "--days", "1"]) == 0
+    assert "never finished" in capsys.readouterr().out
+    with pipeline_lock(path):
+        assert main(["stats", "--days", "1"]) == 0
+    assert "never finished" not in capsys.readouterr().out
 
 
 def test_stats_rejects_zero_days(tmp_path, monkeypatch, capsys):

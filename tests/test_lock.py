@@ -3,7 +3,7 @@ import sys
 
 import pytest
 
-from tape.lock import PipelineBusy, lock_path, pipeline_lock
+from tape.lock import PipelineBusy, is_locked, lock_path, pipeline_lock
 
 
 def test_lock_file_sits_next_to_the_database(tmp_path):
@@ -65,3 +65,41 @@ def test_lock_is_held_across_processes(tmp_path):
     free = subprocess.run([sys.executable, "-c", probe, str(db)])
     assert held.returncode == 3
     assert free.returncode == 0
+
+
+def test_is_locked_reports_a_held_lock_and_leaves_it_free(tmp_path):
+    db = tmp_path / "tape.db"
+    assert not is_locked(db)
+    with pipeline_lock(db):
+        assert is_locked(db)
+    assert not is_locked(db)
+    # The probe released what it took.
+    with pipeline_lock(db):
+        pass
+
+
+def test_is_locked_ignores_a_lock_file_left_by_a_dead_process(tmp_path):
+    db = tmp_path / "tape.db"
+    code = "import sys\nfrom tape.lock import pipeline_lock\nwith pipeline_lock(sys.argv[1]):\n    pass\n"
+    subprocess.run([sys.executable, "-c", code, str(db)], check=True)
+    assert lock_path(db).exists()
+    assert not is_locked(db)
+
+
+def test_is_locked_sees_a_lock_held_by_another_process(tmp_path):
+    db = tmp_path / "tape.db"
+    code = (
+        "import sys\n"
+        "from tape.lock import pipeline_lock\n"
+        "with pipeline_lock(sys.argv[1]):\n"
+        "    print('held', flush=True)\n"
+        "    sys.stdin.readline()\n"
+    )
+    proc = subprocess.Popen([sys.executable, "-c", code, str(db)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            text=True)
+    try:
+        assert proc.stdout.readline().strip() == "held"
+        assert is_locked(db)
+    finally:
+        proc.communicate("\n", timeout=10)
+    assert not is_locked(db)
