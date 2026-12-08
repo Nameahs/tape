@@ -317,13 +317,17 @@ class Edgar:
         parses as JSON but isn't a ticker map (an error body served with a 200) counts as a
         failed refresh, and is never written to the cache.
 
+        A cache whose mtime is in the future is treated as stale rather than fresh.
+
         A failed refresh with a stale copy is recorded next to the cache, and later processes use
         the stale copy without asking again until TICKERS_STALE_RETRY_AFTER has passed.
         """
         path = self._cache_dir / TICKERS_FILE if self._cache_dir is not None else None
         cached = _cached_tickers(path) if path is not None else None
         if path is not None and cached is not None:
-            if time.time() - path.stat().st_mtime < TICKERS_MAX_AGE:
+            # A cache from the future (the clock stepped back, or the folder came from a host
+            # whose clock was ahead) would otherwise count as fresh until the clock caught up.
+            if 0 <= time.time() - path.stat().st_mtime < TICKERS_MAX_AGE:
                 return cached
             if _recent_refresh_failure(path.with_name(TICKERS_FAILED_FILE)):
                 return cached

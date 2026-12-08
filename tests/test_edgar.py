@@ -484,6 +484,18 @@ def test_stale_ticker_cache_is_refreshed(tmp_path):
 
 
 @respx.mock
+def test_ticker_cache_from_the_future_is_refreshed(tmp_path):
+    cache = tmp_path / "company_tickers.json"
+    cache.write_text('{"0": {"cik_str": 1, "ticker": "OLD", "title": "Example Corp"}}')
+    hour_ahead = time.time() + 3600
+    os.utime(cache, (hour_ahead, hour_ahead))
+    route = respx.get(TICKERS_URL).respond(200, text=_tickers_text())
+    assert Edgar("ua", per_second=1000, cache_dir=tmp_path).ticker_for("0000000001") == "EXMP"
+    assert route.call_count == 1
+    assert "EXMP" in cache.read_text()
+
+
+@respx.mock
 def test_stale_ticker_cache_used_when_refresh_fails(tmp_path, monkeypatch):
     monkeypatch.setattr("tape.edgar.time.sleep", lambda s: None)
     cache = tmp_path / "company_tickers.json"
@@ -492,6 +504,21 @@ def test_stale_ticker_cache_used_when_refresh_fails(tmp_path, monkeypatch):
     os.utime(cache, (day_old, day_old))
     respx.get(TICKERS_URL).respond(500)
     assert Edgar("ua", per_second=1000, cache_dir=tmp_path).ticker_for("0000000001") == "OLD"
+
+
+@respx.mock
+def test_ticker_cache_from_the_future_is_used_when_refresh_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr("tape.edgar.time.sleep", lambda s: None)
+    cache = tmp_path / "company_tickers.json"
+    cache.write_text('{"0": {"cik_str": 1, "ticker": "OLD", "title": "Example Corp"}}')
+    hour_ahead = time.time() + 3600
+    os.utime(cache, (hour_ahead, hour_ahead))
+    route = respx.get(TICKERS_URL).respond(500)
+    assert Edgar("ua", per_second=1000, cache_dir=tmp_path).ticker_for("0000000001") == "OLD"
+    calls = route.call_count
+    # The failure is stamped, so the next process keeps the cached map without asking again.
+    assert Edgar("ua", per_second=1000, cache_dir=tmp_path).ticker_for("0000000001") == "OLD"
+    assert route.call_count == calls
 
 
 @respx.mock
