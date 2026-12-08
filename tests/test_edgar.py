@@ -507,6 +507,21 @@ def test_stale_ticker_cache_used_when_refresh_fails(tmp_path, monkeypatch):
 
 
 @respx.mock
+def test_ticker_cache_from_the_future_is_used_when_refresh_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr("tape.edgar.time.sleep", lambda s: None)
+    cache = tmp_path / "company_tickers.json"
+    cache.write_text('{"0": {"cik_str": 1, "ticker": "OLD", "title": "Example Corp"}}')
+    hour_ahead = time.time() + 3600
+    os.utime(cache, (hour_ahead, hour_ahead))
+    route = respx.get(TICKERS_URL).respond(500)
+    assert Edgar("ua", per_second=1000, cache_dir=tmp_path).ticker_for("0000000001") == "OLD"
+    calls = route.call_count
+    # The failure is stamped, so the next process keeps the cached map without asking again.
+    assert Edgar("ua", per_second=1000, cache_dir=tmp_path).ticker_for("0000000001") == "OLD"
+    assert route.call_count == calls
+
+
+@respx.mock
 def test_ticker_download_failure_on_cold_cache_does_not_fail_fetch(tmp_path, monkeypatch):
     monkeypatch.setattr("tape.edgar.time.sleep", lambda s: None)
     _mock_filing(respx)
