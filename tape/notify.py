@@ -8,6 +8,8 @@ import time
 
 import httpx
 
+from tape.config import ConfigError
+
 API = "https://api.telegram.org/bot{token}/sendMessage"
 LIMIT = 4096  # Telegram's max message length, in UTF-16 code units
 MAX_ATTEMPTS = 4  # per chunk, so one rate limit doesn't cut a digest off halfway
@@ -85,10 +87,8 @@ def chunks(text: str, limit: int = LIMIT) -> list[str]:
 
 def send_telegram(text: str, token: str | None = None, chat_id: str | None = None,
                   client: httpx.Client | None = None) -> int:
-    # Surrounding whitespace would end up in the URL path and the chat id, and Telegram answers that with
-    # a 404 or "chat not found" that looks like a revoked token or a wrong chat.
-    token = (token or os.environ["TELEGRAM_BOT_TOKEN"]).strip()
-    chat_id = (chat_id or os.environ["TELEGRAM_CHAT_ID"]).strip()
+    token = _credential(token, "TELEGRAM_BOT_TOKEN")
+    chat_id = _credential(chat_id, "TELEGRAM_CHAT_ID")
     owned = client is None
     http = httpx.Client(timeout=15.0) if client is None else client
     try:
@@ -112,6 +112,19 @@ def send_telegram(text: str, token: str | None = None, chat_id: str | None = Non
     finally:
         if owned:
             http.close()
+
+
+def _credential(value: str | None, name: str) -> str:
+    """The passed value, else the environment variable, stripped; ConfigError if nothing is left.
+
+    Surrounding whitespace would end up in the URL path and the chat id, and Telegram answers that with
+    a 404 or "chat not found" that looks like a revoked token or a wrong chat. A blank token is worse:
+    the redaction of the request URL would replace "" and put "***" between every character of the error.
+    """
+    value = (value or os.environ.get(name, "")).strip()
+    if not value:
+        raise ConfigError(f"{name} is not set")
+    return value
 
 
 def _post(client: httpx.Client, url: str, payload: dict[str, object]) -> httpx.Response:
