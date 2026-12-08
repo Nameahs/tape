@@ -42,3 +42,17 @@ def pipeline_lock(db_path: Path) -> Iterator[None]:
             fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
+
+
+def is_locked(db_path: Path) -> bool:
+    """Whether a pipeline run holds the lock for this store right now.
+
+    Takes the lock and drops it at once, so a run that starts in that instant finds it busy and skips
+    one pass; reading the store never needs it. A lock file left by a dead process doesn't count:
+    the OS released its flock when the process exited.
+    """
+    try:
+        with pipeline_lock(db_path):
+            return False
+    except PipelineBusy:
+        return True
