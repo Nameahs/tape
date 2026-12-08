@@ -181,12 +181,21 @@ def test_jev_price_must_not_be_negative(monkeypatch):
     [
         ({"jev_retry_budget_s": 0.0}, "TAPE_JEV_RETRY_BUDGET_S"),
         ({"jev_input_price_per_m": -1.0}, "TAPE_JEV_PRICE_PER_M"),
+        ({"max_chars": 0}, "TAPE_MAX_CHARS"),
+        ({"max_chars": -500}, "TAPE_MAX_CHARS"),
+        ({"jev_max_retries": -1}, "TAPE_JEV_MAX_RETRIES"),
     ],
 )
 def test_settings_built_in_code_name_both_field_and_variable(kwargs, variable):
     (field_name,) = kwargs
     with pytest.raises(ConfigError, match=rf"{field_name} \({variable}\)"):
         Settings(**kwargs)
+
+
+def test_settings_built_in_code_accept_the_lowest_valid_limits():
+    # The same floors from_env() allows: one character of text, and no retries.
+    s = Settings(max_chars=1, jev_max_retries=0)
+    assert (s.max_chars, s.jev_max_retries) == (1, 0)
 
 
 def test_jev_price_may_be_zero(monkeypatch):

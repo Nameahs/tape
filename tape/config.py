@@ -253,6 +253,14 @@ class Settings:
 
     def __post_init__(self) -> None:
         # from_env() already checks these against the variable; this catches Settings built in code.
+        # max_chars below 1 scores every filing on no text (a negative one slices off the end instead of
+        # capping), and a negative retry count would go straight into the SDK's retry policy.
+        if self.max_chars < 1:
+            raise ConfigError(f"max_chars (TAPE_MAX_CHARS) must be at least 1, got {self.max_chars}")
+        if self.jev_max_retries < 0:
+            raise ConfigError(
+                f"jev_max_retries (TAPE_JEV_MAX_RETRIES) must be at least 0, got {self.jev_max_retries}"
+            )
         if self.jev_retry_budget_s <= 0:
             raise ConfigError(
                 f"jev_retry_budget_s (TAPE_JEV_RETRY_BUDGET_S) must be positive, got {self.jev_retry_budget_s:g}"
