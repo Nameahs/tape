@@ -99,6 +99,16 @@ class Thresholds:
 
     def __post_init__(self) -> None:
         names = _cutoff_names()
+        if self.overrides:
+            # from_env() only builds overrides for known events; this catches Thresholds built in code, where
+            # a misspelled label would never match what for_event() is asked for and the override would
+            # silently not apply.
+            from tape.score import EVENTS
+
+            for event in self.overrides:
+                if event not in EVENTS:
+                    raise ConfigError(f"unknown event {event!r} in threshold overrides; "
+                                      f"expected one of {', '.join(EVENTS)}")
         for event, values in self.overrides.items():
             unknown = set(values) - names
             if unknown:

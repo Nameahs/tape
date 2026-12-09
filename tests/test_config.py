@@ -114,6 +114,14 @@ def test_thresholds_built_in_code_are_checked_too():
         Thresholds(overrides={"mna": {"brief_now": 45.0}})
 
 
+def test_thresholds_built_in_code_refuse_an_unknown_event():
+    # Not a label Jev returns, so for_event() would never apply it.
+    with pytest.raises(ConfigError, match="unknown event 'earnings' in threshold overrides; expected one of"):
+        Thresholds(overrides={"earnings": {"brief_now": 4.5}})
+    # A known event with no overrides is fine.
+    assert Thresholds(overrides={"earnings_guidance": {}}).for_event("earnings_guidance").brief_now == 4.0
+
+
 def test_jev_retry_settings_from_env(monkeypatch):
     assert (Settings().jev_max_retries, Settings().jev_retry_budget_s) == (4, 60.0)
     monkeypatch.setenv("TAPE_JEV_MAX_RETRIES", "0")
