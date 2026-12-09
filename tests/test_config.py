@@ -180,7 +180,11 @@ def test_jev_price_must_not_be_negative(monkeypatch):
     ("kwargs", "variable"),
     [
         ({"jev_retry_budget_s": 0.0}, "TAPE_JEV_RETRY_BUDGET_S"),
+        ({"jev_retry_budget_s": float("nan")}, "TAPE_JEV_RETRY_BUDGET_S"),
+        ({"jev_retry_budget_s": float("inf")}, "TAPE_JEV_RETRY_BUDGET_S"),
         ({"jev_input_price_per_m": -1.0}, "TAPE_JEV_PRICE_PER_M"),
+        ({"jev_input_price_per_m": float("nan")}, "TAPE_JEV_PRICE_PER_M"),
+        ({"jev_input_price_per_m": float("inf")}, "TAPE_JEV_PRICE_PER_M"),
         ({"max_chars": 0}, "TAPE_MAX_CHARS"),
         ({"max_chars": -500}, "TAPE_MAX_CHARS"),
         ({"jev_max_retries": -1}, "TAPE_JEV_MAX_RETRIES"),
