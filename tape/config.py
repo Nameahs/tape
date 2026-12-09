@@ -261,6 +261,13 @@ class Settings:
             raise ConfigError(
                 f"jev_max_retries (TAPE_JEV_MAX_RETRIES) must be at least 0, got {self.jev_max_retries}"
             )
+        # Every comparison with NaN is false, so the range checks below would let NaN through. A NaN price
+        # stores every cost as NULL (unknown), and a NaN or infinite budget never cuts off a stuck filing.
+        for name, variable in (("jev_retry_budget_s", "TAPE_JEV_RETRY_BUDGET_S"),
+                               ("jev_input_price_per_m", "TAPE_JEV_PRICE_PER_M")):
+            value = getattr(self, name)
+            if not math.isfinite(value):
+                raise ConfigError(f"{name} ({variable}) must be a finite number, got {value!r}")
         if self.jev_retry_budget_s <= 0:
             raise ConfigError(
                 f"jev_retry_budget_s (TAPE_JEV_RETRY_BUDGET_S) must be positive, got {self.jev_retry_budget_s:g}"
