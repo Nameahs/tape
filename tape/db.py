@@ -325,12 +325,24 @@ def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
         raise
 
 
+def _batches(conn: sqlite3.Connection, values: list[str], reserved: int = 0) -> Iterator[list[str]]:
+    """`values` in runs short enough to bind as one IN list next to `reserved` other parameters.
+
+    SQLite caps the bound variables in one statement. The cap is 32766 since 3.32 but 999 before, and
+    distro Pythons still link those older builds; a busy day's 8-K index lists more filings than that.
+    """
+    size = max(conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - reserved, 1)
+    for start in range(0, len(values), size):
+        yield values[start:start + size]
+
+
 def known_accessions(conn: sqlite3.Connection, accessions: list[str]) -> set[str]:
-    if not accessions:
-        return set()
-    marks = ",".join("?" * len(accessions))
-    rows = conn.execute(f"SELECT accession_no FROM filings WHERE accession_no IN ({marks})", accessions)
-    return {r[0] for r in rows}
+    found: set[str] = set()
+    for batch in _batches(conn, accessions):
+        marks = ",".join("?" * len(batch))
+        rows = conn.execute(f"SELECT accession_no FROM filings WHERE accession_no IN ({marks})", batch)
+        found.update(r[0] for r in rows)
+    return found
 
 
 def has_filings(conn: sqlite3.Connection) -> bool:
@@ -582,8 +594,16 @@ def fetch_given_up(conn: sqlite3.Connection, accessions: list[str] | None = None
     """Filings ingest no longer fetches, oldest attempt first; with `accessions`, only those among them.
     Filings stored since (fetched by hand, say) are left out. retry_fetch_given_up() lets ingest try again.
     """
-    if accessions is not None and not accessions:
-        return []
+    if accessions is None:
+        return _fetch_given_up(conn, None, max_attempts)
+    rows = [row for batch in _batches(conn, accessions, reserved=1)
+            for row in _fetch_given_up(conn, batch, max_attempts)]
+    # Each batch comes back in order; merge them by the same text comparison the query's ORDER BY makes.
+    return sorted(rows, key=lambda r: r["last_attempt_at"])
+
+
+def _fetch_given_up(conn: sqlite3.Connection, accessions: list[str] | None,
+                    max_attempts: int) -> list[sqlite3.Row]:
     only = f"AND ff.accession_no IN ({','.join('?' * len(accessions))})" if accessions else ""
     return conn.execute(
         f"""
