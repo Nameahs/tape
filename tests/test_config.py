@@ -1,3 +1,5 @@
+import re
+
 import pytest
 
 from tape.config import ConfigError, Settings, Thresholds
@@ -120,6 +122,25 @@ def test_thresholds_built_in_code_refuse_an_unknown_event():
         Thresholds(overrides={"earnings": {"brief_now": 4.5}})
     # A known event with no overrides is fine.
     assert Thresholds(overrides={"earnings_guidance": {}}).for_event("earnings_guidance").brief_now == 4.0
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"digest": "3"}, "TAPE_DIGEST: expected a number, got '3'"),
+        ({"surprise": None}, "TAPE_SURPRISE: expected a number, got None"),
+        ({"boilerplate": True}, "TAPE_BOILERPLATE: expected a number, got True"),
+        ({"overrides": {"mna": {"brief_now": "4.5"}}}, "TAPE_BRIEF_NOW__MNA: expected a number, got '4.5'"),
+    ],
+)
+def test_thresholds_built_in_code_refuse_a_non_numeric_cutoff(kwargs, message):
+    with pytest.raises(ConfigError, match=re.escape(message)):
+        Thresholds(**kwargs)
+
+
+def test_thresholds_built_in_code_accept_whole_numbers():
+    t = Thresholds(brief_now=5, overrides={"mna": {"digest": 3}})
+    assert (t.brief_now, t.for_event("mna").digest) == (5, 3)
 
 
 def test_jev_retry_settings_from_env(monkeypatch):

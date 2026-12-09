@@ -7,6 +7,7 @@ import math
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, replace
+from numbers import Real
 from pathlib import Path
 
 log = logging.getLogger(__name__)
@@ -79,6 +80,11 @@ _CUTOFF_RANGES = {
 
 
 def _check_cutoff(setting: str, cutoff: str, value: float) -> None:
+    # from_env() parses every cutoff to a float; one built in code can be anything, and comparing a string
+    # with the range raises a TypeError that doesn't say which setting it was. A bool is an int to Python,
+    # but True as a cutoff is a mistake, not 1.
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise ConfigError(f"{setting}: expected a number, got {value!r}")
     low, high = _CUTOFF_RANGES[cutoff]
     if not low <= value <= high:
         raise ConfigError(f"{setting}: must be between {low:g} and {high:g}, got {value:g}")
