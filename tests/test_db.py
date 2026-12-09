@@ -138,6 +138,21 @@ def test_known_accessions(conn):
     assert db.known_accessions(conn, []) == set()
 
 
+def _old_variable_limit(conn):
+    """The bound-variable cap of SQLite builds before 3.32, which distro Pythons still link."""
+    conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 999)
+
+
+def test_known_accessions_handles_more_filings_than_one_statement_can_bind(conn):
+    _old_variable_limit(conn)
+    stored = [make_filing(n) for n in (1, 999, 1000, 2500)]
+    for f in stored:
+        db.upsert_filing(conn, f)
+    day = [make_filing(n).accession_no for n in range(1, 2501)]  # a busy earnings day's 8-K index
+
+    assert db.known_accessions(conn, day) == {f.accession_no for f in stored}
+
+
 def test_unscored_skips_missing_and_blank_text(conn):
     keep = make_filing(1)
     for f in (keep, make_filing(2, clean_text=None), make_filing(3, clean_text=""), make_filing(4, clean_text=" \n ")):
@@ -718,6 +733,19 @@ def test_fetch_failures_count_up_to_the_limit(conn):
     assert [r["accession_no"] for r in db.fetch_given_up(conn, [acc, "other"])] == [acc]
     assert db.fetch_given_up(conn, ["other"]) == []
     assert db.fetch_given_up(conn, []) == []
+
+
+def test_fetch_given_up_handles_more_filings_than_one_statement_can_bind(conn):
+    _old_variable_limit(conn)
+    # Given up on at either end of the list, so they fall in different batches; the later batch's filing
+    # failed first, so the merged result must still be oldest attempt first.
+    first, last = "0000000001-26-002000", "0000000001-26-000001"
+    for acc, at in ((first, "2026-10-27T15:00:00Z"), (last, "2026-10-28T09:00:00Z")):
+        for _ in range(db.MAX_FETCH_ATTEMPTS):
+            db.record_fetch_failure(conn, acc, "HTTPStatusError: 404", at=at)
+    day = [f"0000000001-26-{n:06d}" for n in range(1, 2001)]
+
+    assert [r["accession_no"] for r in db.fetch_given_up(conn, day)] == [first, last]
 
 
 HTTPX_404 = ("HTTPStatusError: Client error '404 Not Found' for url 'https://www.sec.gov/x'\n"
