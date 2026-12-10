@@ -374,19 +374,34 @@ class Edgar:
             # Nothing to score: no 8-K or EX-99 document on the index page, or only images. Raise so
             # the filing isn't stored and a later pass can try again.
             raise EmptyFilingError(f"no text found for {ref.accession_no} at {ref.index_url}")
+        cik, company, ticker = self._listed_registrant(ref)
         return Filing(
             accession_no=ref.accession_no,
-            cik=ref.cik,
-            company=ref.company,
+            cik=cik,
+            company=company,
             form=ref.form,
             accepted_at=index.accepted_at,
             url=ref.index_url,
             items=tuple(index.items or _body_items(main_text)),
-            ticker=self.ticker_for(ref.cik),
+            ticker=ticker,
             clean_text=text,
             truncated=bool(cut),
             cut_at_deadline=any(is_partial(r) for r in cut),
         )
+
+    def _listed_registrant(self, ref: FilingRef) -> tuple[str, str, str | None]:
+        """(cik, company, ticker) of the first registrant of `ref` the ticker map knows, else the first listing
+        with no ticker.
+
+        A joint 8-K's first listing is often a subsidiary with no stock of its own (Alabama Power before
+        Southern Co); stored under it, the filing would drop out of pricing and be labeled with the wrong
+        name. The filing keeps the CIK whose ticker it got, so fill_missing_tickers looks up the same filer.
+        """
+        for cik, company in ((ref.cik, ref.company), *ref.co_registrants):
+            ticker = self.ticker_for(cik)
+            if ticker:
+                return cik, company, ticker
+        return ref.cik, ref.company, None
 
     def _exhibit_text(self, url: str) -> tuple[str | None, httpx.Response]:
         """The exhibit's text, and the response it came from (see is_cut_off). An exhibit still downloading

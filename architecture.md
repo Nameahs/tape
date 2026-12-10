@@ -88,7 +88,7 @@ Four SQLite tables, all keyed on the EDGAR accession number so every stage can b
 | `briefs` | accession_no, route (now / digest / log), brief_text, sent_at | Only routed filings get a brief |
 | `outcomes` | accession_no, event_day, stock_return, market_return, abnormal_return, abs_abnormal_return | Filled by the evaluator once the next day's prices exist |
 
-Filings without a listed ticker (private debt issuers, funds) are stored but skipped in the evaluation. If the ticker map can't be downloaded when a filing is fetched (or the download isn't a ticker map, such as an error body served with a 200, which is never cached), the filing is stored without one and each pass fills it in from the map for up to a week afterwards. `tape backfill` does the same for the days it covers, so rerunning one repairs older filings.
+Filings without a listed ticker (private debt issuers, funds) are stored but skipped in the evaluation. A joint 8-K (a parent and its subsidiaries filing one document) is listed once per filer; it is fetched once and stored under the first filer the ticker map knows, so a subsidiary listed ahead of its parent doesn't leave it without one. If the ticker map can't be downloaded when a filing is fetched (or the download isn't a ticker map, such as an error body served with a 200, which is never cached), the filing is stored without one and each pass fills it in from the map for up to a week afterwards. `tape backfill` does the same for the days it covers, so rerunning one repairs older filings.
 
 ## Evaluation
 

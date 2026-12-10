@@ -1,3 +1,4 @@
+import json
 import os
 import threading
 import time
@@ -817,6 +818,42 @@ def test_error_shaped_ticker_file_does_not_fail_fetch(tmp_path):
     edgar = Edgar("ua", per_second=1000, cache_dir=tmp_path)
     filing = edgar.fetch(FilingRef("0000000001-26-000101", "0000000001", "Example Corp", "8-K", INDEX), 5000)
     assert filing.ticker is None
+
+
+def _joint_ref(*filers: tuple[str, str]) -> FilingRef:
+    (cik, company), *others = filers
+    return FilingRef("0000000001-26-000101", cik, company, "8-K", INDEX, co_registrants=tuple(others))
+
+
+@respx.mock
+def test_fetch_stores_a_joint_filing_under_the_registrant_with_a_ticker(tmp_path):
+    # The daily index sorts by name, so the parent with the stock can come after its subsidiaries.
+    _mock_filing(respx)
+    edgar = Edgar("ua", per_second=1000, cache_dir=tmp_path)
+    filing = edgar.fetch(_joint_ref(("0000000008", "Example Operating Co"), ("0000000009", "Example Funding LLC"),
+                                    ("0000000001", "Example Corp")), 5000)
+    assert (filing.cik, filing.company, filing.ticker) == ("0000000001", "Example Corp", "EXMP")
+
+
+@respx.mock
+def test_fetch_keeps_the_first_listed_registrant_of_a_joint_filing_when_several_have_tickers(tmp_path):
+    _mock_filing(respx)
+    respx.get(TICKERS_URL).respond(200, text=json.dumps({
+        "0": {"cik_str": 8, "ticker": "OPCO", "title": "Example Operating Co"},
+        "1": {"cik_str": 1, "ticker": "EXMP", "title": "Example Corp"},
+    }))
+    edgar = Edgar("ua", per_second=1000, cache_dir=tmp_path)
+    filing = edgar.fetch(_joint_ref(("0000000001", "Example Corp"), ("0000000008", "Example Operating Co")), 5000)
+    assert (filing.cik, filing.company, filing.ticker) == ("0000000001", "Example Corp", "EXMP")
+
+
+@respx.mock
+def test_fetch_stores_a_joint_filing_under_its_first_listing_when_no_registrant_has_a_ticker(tmp_path):
+    _mock_filing(respx)
+    edgar = Edgar("ua", per_second=1000, cache_dir=tmp_path)
+    filing = edgar.fetch(_joint_ref(("0000000008", "Example Operating Co"), ("0000000009", "Example Funding LLC")),
+                         5000)
+    assert (filing.cik, filing.company, filing.ticker) == ("0000000008", "Example Operating Co", None)
 
 
 @respx.mock
