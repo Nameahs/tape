@@ -213,6 +213,31 @@ def state_text(main_text: str, exhibit_text: str | None, max_chars: int,
     return (head + "\n\n" + tail).strip()[:max_chars]
 
 
+# Stands in for "more of the document" when testing whether a cut reached the scored text. It has no
+# spaces or newlines, so a part that ended exactly at its budget doesn't look like a clean word break.
+_MORE = "x" * 64
+
+
+def cut_reaches_state_text(main_text: str, exhibit_text: str | None, max_chars: int,
+                           exhibit_type: str | None = None, *, part: str) -> bool:
+    """Whether more text at the end of `part` ("main" or "exhibit") would change `state_text`.
+
+    A document cut off at the size cap or the download deadline only matters if the scored text
+    reached its end. When the budget clipped it first (a multi-MB exhibit cut after a few hundred
+    KB) or a signature block ended it, the full download would score exactly the same text.
+    Checked by extending the part and comparing, so the clipping, the boilerplate cut and the way
+    the body and exhibit share the budget stay in `state_text` alone.
+    """
+    if part not in ("main", "exhibit"):
+        raise ValueError(f"part must be 'main' or 'exhibit', got {part!r}")
+    text = state_text(main_text, exhibit_text, max_chars, exhibit_type)
+    if part == "main":
+        longer = state_text(main_text + _MORE, exhibit_text, max_chars, exhibit_type)
+    else:
+        longer = state_text(main_text, (exhibit_text or "") + _MORE, max_chars, exhibit_type)
+    return longer != text
+
+
 def _clip(text: str, limit: int) -> str:
     """`text` cut to at most `limit` characters, ending on a whole word where one ends close enough.
 

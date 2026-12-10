@@ -3,7 +3,15 @@ from pathlib import Path
 import bs4.element
 import pytest
 
-from tape.clean import build_state_text, drop_boilerplate, exhibit_label, html_to_text, items_in, state_text
+from tape.clean import (
+    build_state_text,
+    cut_reaches_state_text,
+    drop_boilerplate,
+    exhibit_label,
+    html_to_text,
+    items_in,
+    state_text,
+)
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -375,3 +383,38 @@ def test_exhibit_only_filing_over_budget_uses_the_whole_budget():
     text = build_state_text("", ex, 300)
     assert text.startswith("EXHIBIT 99.1 (press release)\n")
     assert 290 <= len(text) <= 300
+
+
+def test_a_cut_exhibit_the_budget_clipped_first_does_not_reach_the_state_text():
+    main = "Item 2.02 Results of Operations. " * 20
+    exhibit = "Record quarterly revenue. " * 4000  # ~100k characters before the cut
+    assert not cut_reaches_state_text(main, exhibit, 12_000, part="exhibit")
+    assert cut_reaches_state_text(main, exhibit, 12_000, part="main")  # the short body was used in full
+    assert cut_reaches_state_text(main, exhibit, 1_000_000, part="exhibit")
+
+
+def test_a_cut_body_reaches_the_state_text_only_when_it_was_used_in_full():
+    exhibit = "Record quarterly revenue."
+    assert not cut_reaches_state_text("Item 5.02 Departure. " * 2000, exhibit, 12_000, part="main")
+    assert cut_reaches_state_text("Item 5.02 Departure.", exhibit, 12_000, part="main")
+
+
+def test_a_longer_exhibit_that_would_take_room_from_the_body_reaches_the_state_text():
+    # The body is clipped to the room the short exhibit leaves; a longer exhibit would take more of
+    # the budget and change the body's share, not just its own text.
+    main = "word " * 2400  # 12,000 characters
+    exhibit = "row " * 500  # 2,000 characters
+    text = state_text(main, exhibit, 12_000)
+    assert text.count("row") == 500 and text.count("word") < 2400
+    assert cut_reaches_state_text(main, exhibit, 12_000, part="exhibit")
+
+
+def test_a_cut_after_the_signature_block_does_not_reach_the_state_text():
+    exhibit = "Record quarterly revenue. " * 10 + "\nForward-Looking Statements\nThis release contains"
+    assert drop_boilerplate(exhibit) != exhibit  # the safe-harbor section is dropped
+    assert not cut_reaches_state_text("Item 2.02.", exhibit, 100_000, part="exhibit")
+
+
+def test_cut_reaches_state_text_rejects_an_unknown_part():
+    with pytest.raises(ValueError, match="part"):
+        cut_reaches_state_text("a", "b", 100, part="body")
