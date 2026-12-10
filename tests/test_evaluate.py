@@ -1,7 +1,7 @@
 import json
 import warnings
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, time
 
 import numpy as np
 import pandas as pd
@@ -19,6 +19,7 @@ from tape.evaluate import (
     evaluate,
     event_day,
     format_report,
+    market_close,
     rule_flag,
     spearman,
     winsorize,
@@ -44,6 +45,30 @@ TODAY = date(2026, 10, 14)
 )
 def test_event_day(accepted, expected):
     assert event_day(accepted, DAYS) == expected
+
+
+@pytest.mark.parametrize(
+    ("day", "early"),
+    [
+        (date(2026, 11, 27), True),   # day after Thanksgiving (Nov 26)
+        (date(2025, 11, 28), True),   # day after Thanksgiving (Nov 27)
+        (date(2024, 11, 29), True),   # Thanksgiving on its latest date, Nov 28
+        (date(2018, 11, 23), True),   # Thanksgiving on its earliest date, Nov 22
+        (date(2026, 11, 20), False),  # a Friday in November, a week early
+        (date(2026, 11, 30), False),  # the Monday after
+        (date(2026, 12, 24), True),   # Thursday
+        (date(2024, 12, 24), True),   # Tuesday
+        (date(2021, 12, 24), False),  # Friday: the observed Christmas holiday
+        (date(2026, 12, 23), False),
+        (date(2025, 7, 3), True),     # Thursday
+        (date(2023, 7, 3), True),     # Monday
+        (date(2020, 7, 3), False),    # Friday: the observed Independence Day
+        (date(2021, 7, 2), False),    # Friday before a Sunday Jul 4: a full day
+        (date(2026, 10, 6), False),
+    ],
+)
+def test_market_close(day, early):
+    assert market_close(day) == (time(13, 0) if early else time(16, 0))
 
 
 class FakePrices:
@@ -543,3 +568,21 @@ def test_format_report_says_na_when_no_score_has_a_latency():
 
 def test_format_report_prints_median_latency_in_ms():
     assert format_report(evaluate(_frame(signal=1.0, n=200))).endswith("median latency 120 ms")
+
+
+# Wed Nov 25 to Mon Nov 30, 2026: closed for Thanksgiving, 1 pm close on Friday Nov 27.
+THANKSGIVING_WEEK = [date(2026, 11, d) for d in (25, 27, 30)]
+
+
+@pytest.mark.parametrize(
+    ("accepted", "expected"),
+    [
+        ("2026-11-27T12:59:59-05:00", date(2026, 11, 27)),  # before the early close: same day
+        ("2026-11-27T13:00:00-05:00", date(2026, 11, 30)),  # at the early close: Monday
+        ("2026-11-27T15:30:00-05:00", date(2026, 11, 30)),  # before 4 pm but after the session ended
+        ("2026-11-25T15:30:00-05:00", date(2026, 11, 25)),  # the Wednesday before is a full day
+        ("2026-11-26T10:00:00-05:00", date(2026, 11, 27)),  # Thanksgiving itself: the next session
+    ],
+)
+def test_event_day_on_an_early_close(accepted, expected):
+    assert event_day(accepted, THANKSGIVING_WEEK) == expected
