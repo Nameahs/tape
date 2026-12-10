@@ -83,7 +83,7 @@ Four SQLite tables, all keyed on the EDGAR accession number so every stage can b
 
 | Table | Key columns | Notes |
 | --- | --- | --- |
-| `filings` | accession_no (PK), cik, ticker, company, form, items, accepted_at (ET), url, clean_text, truncated, cut_at_deadline | `accepted_at` decides the event day: after the 4:00 pm ET close counts toward the next trading day. `truncated` is 1 when the body or exhibit was cut off at the download deadline or size cap; `cut_at_deadline` is 1 when that cut was the deadline, which a later fetch may get past |
+| `filings` | accession_no (PK), cik, ticker, company, form, items, accepted_at (ET), url, clean_text, truncated, cut_at_deadline | `accepted_at` decides the event day: after the 4:00 pm ET close (1:00 pm on NYSE's early-close days) counts toward the next trading day. `truncated` is 1 when the body or exhibit was cut off at the download deadline or size cap; `cut_at_deadline` is 1 when that cut was the deadline, which a later fetch may get past |
 | `scores` | accession_no, model, materiality, event, direction, surprise, boilerplate, raw_json, input_tokens, cost_usd, latency_ms, scored_at, materiality/event/direction_confidence, materiality_probs | Keeps the full Jev response so thresholds can be re-tuned without re-scoring; confidence columns flag uncertain scores for review |
 | `briefs` | accession_no, route (now / digest / log), brief_text, sent_at | Only routed filings get a brief |
 | `outcomes` | accession_no, event_day, stock_return, market_return, abnormal_return, abs_abnormal_return | Filled by the evaluator once the next day's prices exist |
@@ -97,7 +97,7 @@ The test: do higher Jev materiality scores line up with bigger next-day stock mo
 **Method.**
 
 1. **Backfill.** Pull the last 3 months of 8-Ks for listed companies and score them all.
-2. **Event day.** The trading day the market first saw the filing (`accepted_at` before 4:00 pm ET on a trading day = same day, otherwise the next trading day).
+2. **Event day.** The trading day the market first saw the filing (`accepted_at` before 4:00 pm ET on a trading day = same day, otherwise the next trading day). On NYSE's early-close days (the day after Thanksgiving, and Dec 24 and Jul 3 when they fall Monday to Thursday) the close is 1:00 pm, so a filing after it counts toward the next trading day.
 3. **Move.** Abnormal return = stock return minus S&P 500 return (SPY) on the event day. Use the absolute value, since a big drop matters as much as a big jump. For the mean-based metrics (score buckets, gap ratio and its interval, lifts) it is capped at the 99th percentile of the evaluated sample, so one extreme move can't set a group's average on its own; the report says how many filings were capped.
 4. **Compare groups.** Average absolute abnormal return by materiality score, 1 through 5.
 

@@ -568,3 +568,21 @@ def test_format_report_says_na_when_no_score_has_a_latency():
 
 def test_format_report_prints_median_latency_in_ms():
     assert format_report(evaluate(_frame(signal=1.0, n=200))).endswith("median latency 120 ms")
+
+
+# Wed Nov 25 to Mon Nov 30, 2026: closed for Thanksgiving, 1 pm close on Friday Nov 27.
+THANKSGIVING_WEEK = [date(2026, 11, d) for d in (25, 27, 30)]
+
+
+@pytest.mark.parametrize(
+    ("accepted", "expected"),
+    [
+        ("2026-11-27T12:59:59-05:00", date(2026, 11, 27)),  # before the early close: same day
+        ("2026-11-27T13:00:00-05:00", date(2026, 11, 30)),  # at the early close: Monday
+        ("2026-11-27T15:30:00-05:00", date(2026, 11, 30)),  # before 4 pm but after the session ended
+        ("2026-11-25T15:30:00-05:00", date(2026, 11, 25)),  # the Wednesday before is a full day
+        ("2026-11-26T10:00:00-05:00", date(2026, 11, 27)),  # Thanksgiving itself: the next session
+    ],
+)
+def test_event_day_on_an_early_close(accepted, expected):
+    assert event_day(accepted, THANKSGIVING_WEEK) == expected

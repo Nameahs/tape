@@ -1,7 +1,7 @@
 """Does Jev's materiality score predict next-day stock moves? Measured against two baselines.
 
-Event day: a filing accepted before the 4:00 pm ET close on a trading day is priced that day;
-anything later (or on a non-trading day) is priced on the next trading day.
+Event day: a filing accepted before the 4:00 pm ET close (1:00 pm on NYSE's early-close days) on a
+trading day is priced that day; anything later (or on a non-trading day) is priced on the next trading day.
 Abnormal return: stock close-to-close return minus SPY's over the same day.
 """
 
@@ -114,7 +114,7 @@ def market_close(day: date) -> time:
 def event_day(accepted_at: str, trading_days: list[date]) -> date | None:
     ts = datetime.fromisoformat(accepted_at).astimezone(ET)
     d = ts.date()
-    if ts.time() < CLOSE:
+    if ts.time() < market_close(d):
         i = bisect_left(trading_days, d)  # same day if it trades, else the next one
     else:
         i = bisect_right(trading_days, d)  # strictly after
