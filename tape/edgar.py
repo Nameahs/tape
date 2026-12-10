@@ -12,7 +12,7 @@ import math
 import re
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
@@ -154,6 +154,9 @@ class FilingRef:
     company: str
     form: str
     index_url: str
+    # The other registrants of a joint filing, as (cik, company), in listing order. EDGAR lists a joint
+    # 8-K once per filer; _dedupe keeps one ref and folds the other listings in here.
+    co_registrants: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -371,19 +374,34 @@ class Edgar:
             # Nothing to score: no 8-K or EX-99 document on the index page, or only images. Raise so
             # the filing isn't stored and a later pass can try again.
             raise EmptyFilingError(f"no text found for {ref.accession_no} at {ref.index_url}")
+        cik, company, ticker = self._listed_registrant(ref)
         return Filing(
             accession_no=ref.accession_no,
-            cik=ref.cik,
-            company=ref.company,
+            cik=cik,
+            company=company,
             form=ref.form,
             accepted_at=index.accepted_at,
             url=ref.index_url,
             items=tuple(index.items or _body_items(main_text)),
-            ticker=self.ticker_for(ref.cik),
+            ticker=ticker,
             clean_text=text,
             truncated=bool(cut),
             cut_at_deadline=any(is_partial(r) for r in cut),
         )
+
+    def _listed_registrant(self, ref: FilingRef) -> tuple[str, str, str | None]:
+        """(cik, company, ticker) of the first registrant of `ref` the ticker map knows, else the first listing
+        with no ticker.
+
+        A joint 8-K's first listing is often a subsidiary with no stock of its own (Alabama Power before
+        Southern Co); stored under it, the filing would drop out of pricing and be labeled with the wrong
+        name. The filing keeps the CIK whose ticker it got, so fill_missing_tickers looks up the same filer.
+        """
+        for cik, company in ((ref.cik, ref.company), *ref.co_registrants):
+            ticker = self.ticker_for(cik)
+            if ticker:
+                return cik, company, ticker
+        return ref.cik, ref.company, None
 
     def _exhibit_text(self, url: str) -> tuple[str | None, httpx.Response]:
         """The exhibit's text, and the response it came from (see is_cut_off). An exhibit still downloading
@@ -608,19 +626,21 @@ def _parse_index_line(line: str) -> FilingRef | None:
 
 
 def _dedupe(refs: list[FilingRef]) -> list[FilingRef]:
-    """Drop repeat accession numbers, keeping the first listing.
+    """One ref per accession number: the first listing, with the other filers in `co_registrants`.
 
     A filing made jointly by several registrants (a parent and its operating subsidiary, say)
     is listed once per filer under the same accession number. It is one document, so we only
-    want to fetch and score it once.
+    want to fetch and score it once, but the first listing isn't always the filer with a ticker:
+    the daily index sorts by name, so a utility's subsidiaries often come before the parent.
     """
-    seen: set[str] = set()
-    out = []
+    out: dict[str, FilingRef] = {}
     for ref in refs:
-        if ref.accession_no not in seen:
-            seen.add(ref.accession_no)
-            out.append(ref)
-    return out
+        first = out.get(ref.accession_no)
+        if first is None:
+            out[ref.accession_no] = ref
+        elif ref.cik != first.cik and ref.cik not in (cik for cik, _ in first.co_registrants):
+            out[ref.accession_no] = replace(first, co_registrants=(*first.co_registrants, (ref.cik, ref.company)))
+    return list(out.values())
 
 
 # Document types EDGAR filers use for the press release exhibit. Most write EX-99.1; a few pad it.
