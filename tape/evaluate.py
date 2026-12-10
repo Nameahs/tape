@@ -27,6 +27,7 @@ log = logging.getLogger(__name__)
 
 ET = ZoneInfo("America/New_York")
 CLOSE = time(16, 0)
+EARLY_CLOSE = time(13, 0)
 # Until this time Yahoo's bar for today can still hold the last trade rather than the official
 # close, so today's row isn't used for outcomes before it.
 SETTLED = time(17, 0)
@@ -92,6 +93,22 @@ class YFinancePrices:
             closes = closes.to_frame(tickers[0])
         closes.index = pd.to_datetime(closes.index).date
         return closes
+
+
+def market_close(day: date) -> time:
+    """NYSE's closing time on `day`, ET: 1:00 pm on its early-close days, 4:00 pm otherwise.
+
+    Daily bars can't tell a shortened session from a full one, so the exchange's standing rules are
+    applied here: the Friday after Thanksgiving, and Dec 24 and Jul 3 when they fall Monday to Thursday.
+    On a Friday those two are the observed Christmas or Independence Day holiday (or, for Jul 3 with
+    Jul 4 on a Sunday, a full day), and full holidays never reach this: they aren't trading days.
+    """
+    if day.month == 11 and day.weekday() == 4 and 23 <= day.day <= 29:
+        # Thanksgiving is the fourth Thursday, Nov 22 to 28, so the day after is Nov 23 to 29.
+        return EARLY_CLOSE
+    if (day.month, day.day) in ((12, 24), (7, 3)) and day.weekday() < 4:
+        return EARLY_CLOSE
+    return CLOSE
 
 
 def event_day(accepted_at: str, trading_days: list[date]) -> date | None:
