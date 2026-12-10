@@ -713,6 +713,7 @@ def test_parse_feed_dedupes_co_registrants():
     assert len(refs) == 1
     assert refs[0].accession_no == "0000000004-26-000011"
     assert refs[0].company == "Parent Utility Inc"  # first listing wins
+    assert refs[0].co_registrants == (("0000000005", "Parent Utility Operating Co"),)
 
 
 def _form_index(*lines: str) -> str:
@@ -775,6 +776,25 @@ def test_parse_form_index_dedupes_co_registrants():
     ]
     refs = parse_form_index("Form Type   Company Name\n" + rule + "\n" + "\n".join(lines) + "\n")
     assert [(r.accession_no, r.cik) for r in refs] == [("0000000004-26-000011", "0000000004")]
+    assert refs[0].co_registrants == (("0000000005", "Parent Utility Operating Co"),)
+
+
+def test_parse_form_index_keeps_every_co_registrant_once_in_listing_order():
+    def line(company, cik, acc="0000092122-26-000001"):
+        return f"{'8-K':<12}{company:<62}{cik:<12}{'20261013':<12}edgar/data/{cik}/{acc}.txt"
+
+    refs = parse_form_index(_form_index(
+        line("ALABAMA POWER CO", "3153"),
+        line("GEORGIA POWER CO", "41091"),
+        line("ALABAMA POWER CO", "3153"),  # a filer listed twice adds nothing
+        line("OTHER CO", "77", acc="0000000077-26-000002"),
+        line("SOUTHERN CO", "92122"),
+    ))
+    assert [(r.accession_no, r.cik) for r in refs] == [
+        ("0000092122-26-000001", "0000003153"), ("0000000077-26-000002", "0000000077"),
+    ]
+    assert refs[0].co_registrants == (("0000041091", "GEORGIA POWER CO"), ("0000092122", "SOUTHERN CO"))
+    assert refs[1].co_registrants == ()
 
 
 @respx.mock
