@@ -11,6 +11,7 @@ import pytest
 import respx
 
 from tape.clean import html_to_text
+from tape.config import Settings
 from tape.edgar import (
     DEADLINE_ATTEMPTS,
     FEED_SIZE,
@@ -1311,6 +1312,49 @@ def test_fetch_scores_what_arrived_of_an_exhibit_that_trickles_past_the_deadline
     assert filing.truncated and filing.cut_at_deadline
     assert route.call_count == 1
     assert f"{DOC} was still downloading" in caplog.text
+
+
+@respx.mock
+def test_fetch_does_not_flag_an_exhibit_cut_after_the_scored_text_ended(monkeypatch):
+    # With the default budget the exhibit gets about 4,000 characters; this one sent far more than
+    # that before the deadline, so a full download would score exactly the same text.
+    clock = _FakeClock()
+    monkeypatch.setattr("tape.edgar._monotonic", clock)
+    _mock_filing(respx)
+    release = "Record quarterly revenue. " * 4000
+    respx.get(DOC).side_effect = lambda request: httpx.Response(200, content=_slow_exhibit(clock, release))
+    ref = FilingRef("0000000001-26-000101", "0000000001", "Example Corp", "8-K", INDEX)
+    filing = Edgar("ua", per_second=1000).fetch(ref, max_chars=Settings().max_chars)
+    assert "Record quarterly revenue." in filing.clean_text
+    assert "Appendix table row." not in filing.clean_text
+    assert not filing.truncated and not filing.cut_at_deadline
+
+
+@respx.mock
+def test_fetch_does_not_flag_a_body_cut_after_the_scored_text_ended(monkeypatch):
+    clock = _FakeClock()
+    monkeypatch.setattr("tape.edgar._monotonic", clock)
+    monkeypatch.setattr("tape.edgar.time.sleep", lambda s: None)
+    _mock_filing(respx)
+    head = "Item 5.02 Departure of Directors or Certain Officers. " * 400
+    respx.get(f"{FOLDER}/exmp-20261013.htm").side_effect = lambda request: httpx.Response(
+        200, content=_slow_exhibit(clock, head))
+    ref = FilingRef("0000000001-26-000101", "0000000001", "Example Corp", "8-K", INDEX)
+    filing = Edgar("ua", per_second=1000).fetch(ref, max_chars=Settings().max_chars)
+    assert "withdrew its full-year guidance" in filing.clean_text
+    assert not filing.truncated and not filing.cut_at_deadline
+
+
+@respx.mock
+def test_fetch_does_not_flag_an_oversized_exhibit_the_budget_clipped_first(monkeypatch):
+    monkeypatch.setattr("tape.edgar.MAX_DOCUMENT_BYTES", 2_000)
+    _mock_filing(respx)
+    exhibit = "<html><body><p>Record quarterly revenue.</p>" + "<p>Appendix table row.</p>" * 5000 + "</body></html>"
+    respx.get(DOC).respond(200, text=exhibit)
+    ref = FilingRef("0000000001-26-000101", "0000000001", "Example Corp", "8-K", INDEX)
+    filing = Edgar("ua", per_second=1000).fetch(ref, max_chars=1_000)
+    assert "Record quarterly revenue." in filing.clean_text
+    assert not filing.truncated
 
 
 @respx.mock

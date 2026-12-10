@@ -22,7 +22,7 @@ import feedparser
 import httpx
 from bs4 import BeautifulSoup
 
-from tape.clean import html_to_text, items_in, state_text
+from tape.clean import cut_reaches_state_text, html_to_text, items_in, state_text
 from tape.db import Filing
 from tape.files import write_atomic
 
@@ -361,7 +361,6 @@ class Edgar:
                              keep_partial=bool(index.exhibit_url)) if index.main_url else None
         main_html = decode_document(main_resp) if main_resp is not None else ""
         exhibit_text, exhibit_resp = self._exhibit_text(index.exhibit_url) if index.exhibit_url else (None, None)
-        cut = [r for r in (main_resp, exhibit_resp) if r is not None and is_cut_off(r)]
         if main_resp is not None and is_partial(main_resp) and not (exhibit_text or "").strip():
             # The exhibit is only images, so the cut-off body would be scored alone after all.
             raise DeadlineExceeded(f"{index.main_url} took longer than {REQUEST_DEADLINE:.0f}s to download and "
@@ -374,6 +373,11 @@ class Edgar:
             # Nothing to score: no 8-K or EX-99 document on the index page, or only images. Raise so
             # the filing isn't stored and a later pass can try again.
             raise EmptyFilingError(f"no text found for {ref.accession_no} at {ref.index_url}")
+        # A cut only counts if the scored text reached it: a multi-MB exhibit cut after a few hundred KB
+        # scores the same as a full download, and flagging it would have `retry --truncated` pay to re-score it.
+        cut = [r for part, r in (("main", main_resp), ("exhibit", exhibit_resp))
+               if r is not None and is_cut_off(r)
+               and cut_reaches_state_text(main_text, exhibit_text, max_chars, index.exhibit_type, part=part)]
         cik, company, ticker = self._listed_registrant(ref)
         return Filing(
             accession_no=ref.accession_no,
