@@ -79,8 +79,9 @@ or a backfill sees the filing again, so for an older one follow with `tape backf
 `tape retry` also lists filings from the last 7 days (`--days N` for more) whose text came from a document
 EDGAR was still sending at the download deadline, so their score may have missed the end of it.
 `tape retry --truncated` fetches those again right away (under the pipeline lock, so it exits 1 if a pass is
-running). One that now arrives in full replaces the stored text and is scored again by the next pass; one cut
-off again, or that fails, is left as it was. Filings a brief or digest has already reported are not listed or
+running). One that now arrives in full replaces the stored text and is scored again by the next pass, unless
+its text is the same as what was stored (the cut came after the part that is scored): then only the cut flag is
+cleared, and its score and route stand. One cut off again, or that fails, is left as it was. Filings a brief or digest has already reported are not listed or
 re-fetched, since their score decided what was sent, and a document cut at the size cap comes out the same on
 every fetch, so it isn't either.
 
