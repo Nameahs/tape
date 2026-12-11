@@ -932,7 +932,7 @@ def test_replace_cut_text_stores_the_full_text_and_queues_it_for_scoring(conn):
     db.set_route(conn, acc, "now")  # routed, brief not sent yet
     db.record_score_failure(conn, acc, "ValueError: earlier")
     full = make_filing(1, clean_text="The whole release.", items=("2.02",))
-    assert db.replace_cut_text(conn, full)
+    assert db.replace_cut_text(conn, full) == "full"
     row = conn.execute("SELECT clean_text, items, truncated, cut_at_deadline FROM filings").fetchone()
     assert tuple(row) == ("The whole release.", "2.02", 0, 0)
     for table in ("scores", "briefs", "score_failures"):
@@ -941,9 +941,36 @@ def test_replace_cut_text_stores_the_full_text_and_queues_it_for_scoring(conn):
     assert _cut_accessions(conn) == []
 
 
+def test_replace_cut_text_keeps_the_score_and_route_when_the_text_is_unchanged(conn):
+    # The cut came after the scored text ended: a full download gives the same clean_text, and scoring
+    # it again would pay Jev twice for the same input and could flip the route on a fresh score.
+    acc = _cut(conn, 1)
+    db.upsert_score(conn, make_score(acc, materiality=5.0))
+    db.set_route(conn, acc, "now")  # routed, brief not sent yet
+    same = make_filing(1, clean_text="Cut-off release.", truncated=False)
+    assert db.replace_cut_text(conn, same) == "unchanged"
+    row = conn.execute("SELECT clean_text, truncated, cut_at_deadline FROM filings").fetchone()
+    assert tuple(row) == ("Cut-off release.", 0, 0)
+    assert conn.execute("SELECT route FROM briefs").fetchone()[0] == "now"
+    assert conn.execute("SELECT materiality FROM scores").fetchone()[0] == 5.0
+    assert db.unscored(conn) == []
+    assert _cut_accessions(conn) == []
+    assert [r["accession_no"] for r in db.pending_briefs(conn)] == [acc]
+
+
+def test_replace_cut_text_unchanged_keeps_a_size_cut_and_a_score_failure(conn):
+    acc = _cut(conn, 1)
+    db.record_score_failure(conn, acc, "ValueError: earlier")
+    same = make_filing(1, clean_text="Cut-off release.", truncated=True)
+    assert db.replace_cut_text(conn, same) == "unchanged"
+    row = conn.execute("SELECT truncated, cut_at_deadline FROM filings").fetchone()
+    assert (row["truncated"], row["cut_at_deadline"]) == (1, 0)
+    assert conn.execute("SELECT COUNT(*) FROM score_failures").fetchone()[0] == 1
+
+
 def test_replace_cut_text_keeps_a_size_cut_in_the_new_fetch(conn):
     _cut(conn, 1)
-    assert db.replace_cut_text(conn, make_filing(1, clean_text="Longer text.", truncated=True))
+    assert db.replace_cut_text(conn, make_filing(1, clean_text="Longer text.", truncated=True)) == "full"
     row = conn.execute("SELECT truncated, cut_at_deadline FROM filings").fetchone()
     assert (row["truncated"], row["cut_at_deadline"]) == (1, 0)
 
@@ -952,7 +979,7 @@ def test_replace_cut_text_leaves_the_filing_alone_when_cut_again(conn):
     acc = _cut(conn, 1)
     db.upsert_score(conn, make_score(acc))
     again = make_filing(1, clean_text="Cut elsewhere.", truncated=True, cut_at_deadline=True)
-    assert not db.replace_cut_text(conn, again)
+    assert db.replace_cut_text(conn, again) is None
     assert conn.execute("SELECT clean_text FROM filings").fetchone()[0] == "Cut-off release."
     assert conn.execute("SELECT COUNT(*) FROM scores").fetchone()[0] == 1
 
@@ -964,7 +991,7 @@ def test_replace_cut_text_refuses_a_reported_whole_or_unknown_filing(conn):
     db.save_brief(conn, sent, "Brief.", "2026-10-13T20:10:00Z")
     db.upsert_filing(conn, make_filing(2, truncated=True))  # size cut only
     for n in (1, 2, 3):
-        assert not db.replace_cut_text(conn, make_filing(n, clean_text="The whole release."))
+        assert db.replace_cut_text(conn, make_filing(n, clean_text="The whole release.")) is None
     assert conn.execute("SELECT brief_text FROM briefs").fetchone()[0] == "Brief."
     assert conn.execute("SELECT COUNT(*) FROM scores").fetchone()[0] == 1
     assert conn.execute("SELECT COUNT(*) FROM filings").fetchone()[0] == 2

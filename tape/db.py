@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS filings (
@@ -658,25 +659,37 @@ def cut_at_deadline_since(conn: sqlite3.Connection, since_iso: str,
     ).fetchall()
 
 
-def replace_cut_text(conn: sqlite3.Connection, f: Filing) -> bool:
+def replace_cut_text(conn: sqlite3.Connection, f: Filing) -> Literal["full", "unchanged"] | None:
     """Store `f`, a fresh fetch of a filing stored from a document cut off at the deadline, if it got past
     the cut, and drop the score and route made from the old text so the next pass scores it again.
 
-    Returns False, changing nothing, when `f` was cut at the deadline again or the stored filing is not one
+    Returns "full" when the text changed and the filing was queued to be scored again. Returns "unchanged"
+    when the refetch got past the cut but its text is the same as the stored text (the cut came after the
+    part that is scored): the flag is cleared but the score, route and any brief stand, so Jev isn't paid
+    twice for the same input and the route can't flip on a fresh score.
+
+    Returns None, changing nothing, when `f` was cut at the deadline again or the stored filing is not one
     `cut_at_deadline_since` would offer (never cut, already reported, or not stored). A size cut in `f` is
     kept and flagged: it comes out the same on every fetch, and the rest of the text is still new.
     """
     if f.cut_at_deadline:
-        return False
+        return None
     row = conn.execute(
         f"""
-        SELECT f.cut_at_deadline, COALESCE({_REPORTED}, 0) AS reported
+        SELECT f.cut_at_deadline, f.clean_text, COALESCE({_REPORTED}, 0) AS reported
         FROM filings f LEFT JOIN briefs b USING (accession_no) WHERE f.accession_no = ?
         """,
         (f.accession_no,),
     ).fetchone()
     if row is None or not row["cut_at_deadline"] or row["reported"]:
-        return False
+        return None
+    if row["clean_text"] == f.clean_text:
+        conn.execute(
+            "UPDATE filings SET truncated = ?, cut_at_deadline = 0, ticker = COALESCE(?, ticker) "
+            "WHERE accession_no = ?",
+            (int(f.truncated), f.ticker, f.accession_no),
+        )
+        return "unchanged"
     conn.execute(
         """
         UPDATE filings SET clean_text = ?, items = ?, truncated = ?, cut_at_deadline = 0,
@@ -687,7 +700,7 @@ def replace_cut_text(conn: sqlite3.Connection, f: Filing) -> bool:
     )
     for table in ("briefs", "scores", "score_failures"):
         conn.execute(f"DELETE FROM {table} WHERE accession_no = ?", (f.accession_no,))
-    return True
+    return "full"
 
 
 def pending_briefs(conn: sqlite3.Connection, since_iso: str | None = None) -> list[sqlite3.Row]:
