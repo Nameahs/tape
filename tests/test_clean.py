@@ -23,6 +23,32 @@ def test_html_to_text_drops_hidden_and_styles():
     assert "Jane Doe notified the Board" in text
 
 
+_IX_HEADER = (
+    '<ix:header><ix:hidden>'
+    '<ix:nonNumeric name="dei:EntityCentralIndexKey">0001234567</ix:nonNumeric></ix:hidden>'
+    '<ix:resources><xbrli:context id="c1"><xbrli:entity><xbrli:identifier>0001234567</xbrli:identifier>'
+    '</xbrli:entity><xbrli:period><xbrli:startDate>2026-12-01</xbrli:startDate></xbrli:period>'
+    '</xbrli:context></ix:resources></ix:header>'
+)
+
+
+@pytest.mark.parametrize("wrapped", [
+    f'<style>.h{{display:none}}</style><div class="h">{_IX_HEADER}</div>',  # hidden by a class
+    _IX_HEADER,  # not hidden at all
+    f'<DIV><IX:HEADER>{_IX_HEADER[len("<ix:header>"):-len("</ix:header>")]}</IX:HEADER></DIV>',  # upper case
+], ids=["class-hidden", "unhidden", "upper-case"])
+def test_html_to_text_drops_the_inline_xbrl_header_however_it_is_hidden(wrapped):
+    text = html_to_text(f"<html><body>{wrapped}<p>Item 5.02 Departure of Directors</p></body></html>")
+    assert text == "Item 5.02 Departure of Directors"
+
+
+def test_html_to_text_keeps_inline_xbrl_facts_in_the_body():
+    html = ('<html><body>' + _IX_HEADER + '<p>Revenue was '
+            '<ix:nonFraction name="us-gaap:Revenues" contextRef="c1">12.5</ix:nonFraction> million.</p>'
+            '</body></html>')
+    assert html_to_text(html) == "Revenue was 12.5 million."
+
+
 def test_items_in():
     text = html_to_text((FIX / "main_8k.htm").read_text())
     assert items_in(text) == ["5.02", "9.01"]
