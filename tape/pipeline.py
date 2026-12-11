@@ -459,6 +459,7 @@ class RefetchReport:
     """What `refetch_cut` did with the deadline-cut filings it was given."""
 
     full: int = 0  # fetched past the cut, stored, and left for the next pass to score
+    unchanged: int = 0  # fetched past the cut with the same text, so the flag is cleared and the score stands
     cut_again: int = 0  # cut off at the deadline again, so the stored text and score stand
     failed: int = 0  # the fetch failed; nothing changed
     left: int = 0  # not tried, because EDGAR looked to be down
@@ -468,7 +469,8 @@ def refetch_cut(conn: sqlite3.Connection, edgar: Edgar, settings: Settings,
                 rows: Iterable[sqlite3.Row]) -> RefetchReport:
     """Fetch again the filings in `rows` (from db.cut_at_deadline_since), stored from a document cut off at
     the download deadline. One that comes back whole replaces the stored text and loses its score and route,
-    so the next pass scores it from the whole document; anything else leaves the stored filing as it was.
+    so the next pass scores it from the whole document; one that comes back whole with the same text only
+    loses its cut flag; anything else leaves the stored filing as it was.
 
     Fetch failures don't count towards fetch_given_up: the filing is already stored. An EDGAR block is
     raised, and FETCH_OUTAGE_STOP_AFTER outage failures in a row leave the rest for another try.
@@ -493,10 +495,13 @@ def refetch_cut(conn: sqlite3.Connection, edgar: Edgar, settings: Settings,
             continue
         outages_in_a_row = 0
         with db.transaction(conn):
-            replaced = db.replace_cut_text(conn, filing)
-        if replaced:
+            result = db.replace_cut_text(conn, filing)
+        if result == "full":
             report.full += 1
             log.info("fetched %s in full; it will be scored again", ref.accession_no)
+        elif result == "unchanged":
+            report.unchanged += 1
+            log.info("fetched %s in full with the same text; its score stands", ref.accession_no)
         else:
             report.cut_again += 1
     return report

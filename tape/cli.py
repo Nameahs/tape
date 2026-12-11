@@ -349,7 +349,10 @@ def _retry_truncated(args, settings, conn, since: str, only: list[str] | None) -
     if report is None:
         print(f"no deadline-cut filings in the last {args.days} days")
         return 0
-    line = f"fetched {report.full} in full (the next pass scores them again); {report.cut_again} cut off again"
+    line = f"fetched {report.full} in full (the next pass scores them again); "
+    if report.unchanged:
+        line += f"{report.unchanged} in full with unchanged text (scores kept); "
+    line += f"{report.cut_again} cut off again"
     line += f", {report.failed} failed"
     if report.left:
         line += f", {report.left} not tried (EDGAR looks to be down)"

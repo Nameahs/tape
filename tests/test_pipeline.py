@@ -1362,19 +1362,22 @@ def _cut_rows(conn):
 
 
 def test_refetch_cut_replaces_whole_fetches_and_leaves_the_rest(conn):
-    whole, again, broken = (_store_cut(conn, n) for n in (1, 2, 3))
+    whole, again, broken, same = (_store_cut(conn, n) for n in (1, 2, 3, 4))
     edgar = _RefetchEdgar({
         whole: make_filing(1, clean_text="The whole release."),
+        same: make_filing(4, clean_text="Cut-off release."),
         again: make_filing(2, clean_text="Cut again.", truncated=True, cut_at_deadline=True),
         broken: httpx.HTTPStatusError("404", request=httpx.Request("GET", "x"),
                                       response=httpx.Response(404)),
     })
     report = pipeline.refetch_cut(conn, edgar, Settings(), _cut_rows(conn))
-    assert (report.full, report.cut_again, report.failed, report.left) == (1, 1, 1, 0)
-    assert [r.index_url for r in edgar.asked] == [make_filing(1).url] * 3
+    assert (report.full, report.unchanged, report.cut_again, report.failed, report.left) == (1, 1, 1, 1, 0)
+    assert [r.index_url for r in edgar.asked] == [make_filing(1).url] * 4
     assert [r["accession_no"] for r in db.unscored(conn)] == [whole]
     texts = dict(conn.execute("SELECT accession_no, clean_text FROM filings").fetchall())
-    assert texts == {whole: "The whole release.", again: "Cut-off release.", broken: "Cut-off release."}
+    assert texts == {whole: "The whole release.", again: "Cut-off release.", broken: "Cut-off release.",
+                     same: "Cut-off release."}
+    assert [r["accession_no"] for r in _cut_rows(conn)] == [again, broken]
     assert db.fetch_given_up(conn) == [] and conn.execute("SELECT COUNT(*) FROM fetch_failures").fetchone()[0] == 0
 
 
@@ -1386,6 +1389,17 @@ def test_refetch_cut_rescored_filing_is_routed_by_the_next_pass(conn):
     score_and_route(conn, FakeJev(), Settings(), stats)
     assert stats.scored == 1
     assert conn.execute("SELECT route FROM briefs WHERE accession_no = ?", (acc,)).fetchone() is not None
+
+
+def test_refetch_cut_with_unchanged_text_is_not_scored_again(conn):
+    acc = _store_cut(conn, 1)
+    jev = FakeJev()
+    pipeline.refetch_cut(conn, _RefetchEdgar({acc: make_filing(1, clean_text="Cut-off release.")}), Settings(),
+                         _cut_rows(conn))
+    stats = PassStats()
+    score_and_route(conn, jev, Settings(), stats)
+    assert stats.scored == 0
+    assert conn.execute("SELECT route FROM briefs WHERE accession_no = ?", (acc,)).fetchone()[0] == "log"
 
 
 def test_refetch_cut_stops_when_edgar_looks_down(conn):

@@ -1264,6 +1264,29 @@ def test_retry_truncated_fetches_again_and_queues_for_scoring(tmp_path, monkeypa
     assert capsys.readouterr().out.strip() == "no deadline-cut filings in the last 7 days"
 
 
+@respx.mock
+def test_retry_truncated_counts_filings_whose_text_came_back_unchanged(tmp_path, monkeypatch, capsys):
+    from tests.test_edgar import _mock_filing
+
+    path = _edgar_env(tmp_path, monkeypatch)
+    acc, _ = _cut_store(path)
+    _mock_filing(respx)
+    assert main(["retry", "--truncated"]) == 0
+    capsys.readouterr()
+    # Flag it as cut again with the full text already stored, as a filing whose cut came after the
+    # scored text ended was, and score it: a second full fetch finds nothing new.
+    with closing(db.connect(path)) as conn, conn:
+        conn.execute("UPDATE filings SET cut_at_deadline = 1")
+        db.upsert_score(conn, make_score(acc))
+        db.set_route(conn, acc, "log")
+    assert main(["retry", "--truncated"]) == 0
+    assert capsys.readouterr().out == ("fetched 0 in full (the next pass scores them again); "
+                                       "1 in full with unchanged text (scores kept); 0 cut off again, 0 failed\n")
+    with closing(db.connect(path)) as conn:
+        assert db.unscored(conn) == []
+        assert conn.execute("SELECT cut_at_deadline FROM filings").fetchone()[0] == 0
+
+
 def test_retry_truncated_waits_for_a_running_pass(tmp_path, monkeypatch, capsys):
     from tape.lock import pipeline_lock
 

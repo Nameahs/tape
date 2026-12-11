@@ -155,7 +155,7 @@ def test_only_deadline_cuts_get_no_size_cap_line(conn):
 def test_a_deadline_cut_fetched_again_in_full_is_no_longer_counted(conn):
     _add(conn, 1, "2026-10-16T10:30:00-04:00", score=3.0, cut_at_deadline=True)
     full = make_filing(1, accepted_at="2026-10-16T10:30:00-04:00", clean_text="The whole release.")
-    assert db.replace_cut_text(conn, full)
+    assert db.replace_cut_text(conn, full) == "full"
     conn.commit()
 
     s = collect(conn, days=2, today=TODAY)
