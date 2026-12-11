@@ -62,9 +62,12 @@ _CLIP_REACH = 40
 
 def html_to_text(html: str) -> str:
     soup = BeautifulSoup(html, "html.parser")
-    for tag in soup(["script", "style", "head", "title", "meta"]):
+    # The inline XBRL header (contexts, units, hidden facts) is never part of the rendered document.
+    # Filing agents hide it in different ways (an inline style, a class from a <style> block, or not
+    # at all), so drop it by name rather than by how it is hidden. html.parser lowercases tag names.
+    for tag in soup(["script", "style", "head", "title", "meta", "ix:header"]):
         tag.decompose()
-    # Inline XBRL wraps facts in hidden headers; drop them.
+    # Other hidden content; only an inline style is seen here, since CSS rules aren't applied.
     for tag in soup.find_all(style=re.compile(r"display:\s*none", re.IGNORECASE)):
         tag.decompose()
     # Real HTML: a newline in the source is just whitespace, like a space. (A plain-text filing
