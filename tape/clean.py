@@ -65,7 +65,9 @@ def html_to_text(html: str) -> str:
     # The inline XBRL header (contexts, units, hidden facts) is never part of the rendered document.
     # Filing agents hide it in different ways (an inline style, a class from a <style> block, or not
     # at all), so drop it by name rather than by how it is hidden. html.parser lowercases tag names.
-    for tag in soup(["script", "style", "head", "title", "meta", "ix:header"]):
+    # <head> itself is left alone: html.parser nests everything after an unclosed <head> inside it,
+    # body included. The parts of a head that hold text (title, style, script) go by name.
+    for tag in soup(["script", "style", "title", "meta", "ix:header"]):
         tag.decompose()
     # Other hidden content; only an inline style is seen here, since CSS rules aren't applied.
     for tag in soup.find_all(style=re.compile(r"display:\s*none", re.IGNORECASE)):

@@ -23,6 +23,23 @@ def test_html_to_text_drops_hidden_and_styles():
     assert "Jane Doe notified the Board" in text
 
 
+@pytest.mark.parametrize("html", [
+    '<html><head><title>8-K</title><body><p>Item 5.02 Departure</p></body></html>',
+    '<head><style>p{}</style><p>Item 5.02 Departure</p>',
+    '<html><head><meta charset="utf-8"><link rel="x"><script>var a=1;</script>'
+    '<p>Item 5.02 Departure</p></html>',
+], ids=["unclosed-with-body", "unclosed-no-body", "unclosed-meta-link-script"])
+def test_html_to_text_keeps_the_body_after_an_unclosed_head(html):
+    assert html_to_text(html) == "Item 5.02 Departure"
+
+
+def test_html_to_text_keeps_nothing_from_a_well_formed_head():
+    html = ('<html><head><title>8-K</title><meta charset="utf-8"><base href="/"><link rel="x">'
+            '<style>p{}</style><script>var a=1;</script></head>'
+            '<body><p>Item 5.02 Departure</p></body></html>')
+    assert html_to_text(html) == "Item 5.02 Departure"
+
+
 _IX_HEADER = (
     '<ix:header><ix:hidden>'
     '<ix:nonNumeric name="dei:EntityCentralIndexKey">0001234567</ix:nonNumeric></ix:hidden>'
