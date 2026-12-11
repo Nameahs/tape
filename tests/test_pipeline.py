@@ -43,6 +43,15 @@ def test_backfill_skips_weekends(conn):
     assert weekday.called and stats.scored == 1
 
 
+def test_backfill_days_are_calendar_days_ending_yesterday(conn, monkeypatch):
+    # The deploy guide sizes `tape evaluate --days` from this window, so pin what --days 90 reads.
+    read = []
+    monkeypatch.setattr(Edgar, "daily_8k", lambda self, day: read.append(day) or [])
+    backfill(conn, Edgar("ua", per_second=1000), FakeJev(), Settings(), days=90, end=date(2026, 12, 10))
+    assert (read[0], read[-1], len(read)) == (date(2026, 9, 11), date(2026, 12, 9), 64)
+    assert all(d.weekday() < 5 for d in read)
+
+
 IDX = "https://www.sec.gov/Archives/edgar/daily-index/2026/QTR4/form.{}.idx"
 
 

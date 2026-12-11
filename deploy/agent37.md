@@ -115,7 +115,7 @@ newer Tape again (or restore the store from before it ran).
 
 ```bash
 tape backfill --days 90 -v
-tape evaluate --days 140   # 90 business days is about 130 calendar days
+tape evaluate --days 95    # the backfill's 90 calendar days, plus the 4 days a daily index can lag
 tape dashboard
 ```
 

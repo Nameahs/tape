@@ -454,8 +454,10 @@ def build_parser() -> argparse.ArgumentParser:
     # by hand that didn't run should say so (1).
     r = sub.add_parser("run", help="one pass: ingest, score, route")
     r.set_defaults(fn=cmd_run, busy_exit=0, creates_store=True)
-    b = sub.add_parser("backfill", help="ingest and score past business days")
-    b.add_argument("--days", type=_days, default=90)
+    b = sub.add_parser("backfill", help="ingest and score past days' filings (weekends skipped)")
+    b.add_argument("--days", type=_days, default=90,
+                   help="calendar days to read back from yesterday; weekends are skipped, so 90 days "
+                        "is about 64 business days (default 90)")
     b.set_defaults(fn=cmd_backfill, busy_exit=1, creates_store=True)
     rr = sub.add_parser("reroute", help="re-apply thresholds to stored scores")
     rr.add_argument("--dry-run", action="store_true",
