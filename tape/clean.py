@@ -67,6 +67,8 @@ def html_to_text(html: str) -> str:
     # at all), so drop it by name rather than by how it is hidden. html.parser lowercases tag names.
     # <head> itself is left alone: html.parser nests everything after an unclosed <head> inside it,
     # body included. The parts of a head that hold text (title, style, script) go by name.
+    for title in soup("title"):
+        _unnest(title)
     for tag in soup(["script", "style", "title", "meta", "ix:header"]):
         tag.decompose()
     # Other hidden content; only an inline style is seen here, since CSS rules aren't applied.
@@ -79,6 +81,39 @@ def html_to_text(html: str) -> str:
     lines = [_WS.sub(" ", line).strip() for line in text.splitlines()]
     text = "\n".join(line for line in lines if line)
     return _BLANKS.sub("\n\n", text).strip()
+
+
+# Where markup starts inside a title's text: a tag, a closing tag or a comment.
+_MARKUP = re.compile(r"<[A-Za-z/!]")
+
+
+def _unnest(title: Tag) -> None:
+    """Move the rest of the document back out of an unclosed <title>, to follow it.
+
+    html.parser swallows everything after an unclosed <title>, body included. Depending on the
+    Python version it either nests the following elements inside the title or, reading the title
+    as raw text the way browsers do, keeps the rest of the document as one string. The title keeps
+    only its own words, up to the first element or the first markup in its text.
+    """
+    contents = title.contents
+    first = next((i for i, node in enumerate(contents) if isinstance(node, Tag)), None)
+    if first is not None:
+        tail = contents[first:]
+        for node in tail:
+            node.extract()
+    else:
+        text = title.get_text()
+        m = _MARKUP.search(text)
+        if m is None:
+            return
+        # Entities in the raw text were already decoded, so a literal "&lt;" in the swallowed
+        # document comes back as "<"; the alternative is losing the document.
+        title.string = text[: m.start()]
+        tail = list(BeautifulSoup(text[m.start():], "html.parser").contents)
+    anchor = title
+    for node in tail:
+        anchor.insert_after(node)
+        anchor = node
 
 
 def _text_pieces(soup: BeautifulSoup, is_html: bool) -> list[str]:
