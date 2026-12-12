@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
-from bs4 import BeautifulSoup, NavigableString, Tag
+from bs4 import BeautifulSoup, NavigableString, PageElement, Tag
 
 # Spaces, tabs and the Unicode space separators (NBSP, en/em/thin/hair spaces, narrow NBSP,
 # ideographic space) all collapse to one ASCII space.
@@ -110,7 +110,7 @@ def _unnest(title: Tag) -> None:
         # document comes back as "<"; the alternative is losing the document.
         title.string = text[: m.start()]
         tail = list(BeautifulSoup(text[m.start():], "html.parser").contents)
-    anchor = title
+    anchor: PageElement = title
     for node in tail:
         anchor.insert_after(node)
         anchor = node
