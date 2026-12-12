@@ -2,8 +2,10 @@ from pathlib import Path
 
 import bs4.element
 import pytest
+from bs4 import BeautifulSoup
 
 from tape.clean import (
+    _unnest,
     build_state_text,
     cut_reaches_state_text,
     drop_boilerplate,
@@ -52,6 +54,34 @@ def test_html_to_text_drops_hidden_elements(hidden):
 def test_html_to_text_keeps_elements_that_are_not_display_none(style):
     html = f'<div style="{style}">Item 5.02 Departure</div>'
     assert html_to_text(html) == "Item 5.02 Departure"
+
+
+@pytest.mark.parametrize("html", [
+    "<html><title>8-K<body><p>Item 5.02 Departure</p></body></html>",
+    "<title>8-K<p>Item 5.02 Departure</p>",
+    "<html><head><title>8-K</head><body><p>Item 5.02 Departure</p></body></html>",
+], ids=["unclosed-with-body", "unclosed-no-body", "unclosed-in-closed-head"])
+def test_html_to_text_keeps_the_body_after_an_unclosed_title(html):
+    assert html_to_text(html) == "Item 5.02 Departure"
+
+
+def test_html_to_text_keeps_document_order_after_an_unclosed_title():
+    html = "<title>8-K<p>Item 5.02 Departure</p><p>Jane Doe resigned.</p><p>Item 9.01 Exhibits</p>"
+    assert html_to_text(html) == "Item 5.02 Departure\nJane Doe resigned.\nItem 9.01 Exhibits"
+
+
+def test_unnest_moves_elements_nested_in_a_title_back_out():
+    # Python versions whose html.parser doesn't read <title> as raw text nest the rest of the
+    # document inside it as elements instead.
+    soup = BeautifulSoup("<html><title>8-K</title></html>", "html.parser")
+    body = soup.new_tag("body")
+    body.append(BeautifulSoup("<p>Item 5.02 Departure</p><p>Jane Doe resigned.</p>",
+                              "html.parser"))
+    soup.title.append(body)
+    _unnest(soup.title)
+    assert soup.title.get_text() == "8-K"
+    assert soup.title.next_sibling is body
+    assert body.get_text("\n") == "Item 5.02 Departure\nJane Doe resigned."
 
 
 def test_html_to_text_keeps_nothing_from_a_well_formed_head():
