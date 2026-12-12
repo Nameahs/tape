@@ -10,9 +10,12 @@ from bs4 import BeautifulSoup, NavigableString, PageElement, Tag
 # Spaces, tabs and the Unicode space separators (NBSP, en/em/thin/hair spaces, narrow NBSP,
 # ideographic space) all collapse to one ASCII space.
 _WS = re.compile(r"[ \t\u00a0\u2000-\u200a\u202f\u205f\u3000]+")
-# Zero-width characters (spaces, joiners, word joiner, BOM) carry no text. Spacer paragraphs in
-# Workiva filings hold nothing but one, and str.strip() doesn't treat them as blank.
-_ZERO_WIDTH = re.compile(r"[\u200b-\u200d\u2060\ufeff]")
+# Invisible format characters carry no text: zero-width spaces and joiners, the word joiner and BOM,
+# the soft hyphen, and the bidi marks, embeddings and isolates (ALM, LRM, RLM, LRE..RLO, LRI..PDI).
+# Spacer paragraphs in Workiva filings hold nothing but one, and Word exports scatter soft hyphens
+# and LRMs through headings. str.strip() doesn't treat them as blank, and the line-anchored item and
+# boilerplate patterns don't see past them, so they go before anything else reads the text.
+_ZERO_WIDTH = re.compile(r"[\u00ad\u061c\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]")
 _BLANKS = re.compile(r"\n{3,}")
 # 8-K item headings, e.g. "Item 5.02 Departure of Directors or Certain Officers".
 # An item heading at the start of a line: "Item 5.02", or a combined one such as "Items 2.02 and
