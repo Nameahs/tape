@@ -48,6 +48,7 @@ _BLOCK_TAGS = frozenset({
     "hr", "html", "li", "main", "nav", "ol", "p", "pre", "section", "table", "tbody", "td",
     "tfoot", "th", "thead", "tr", "ul",
 })
+_DISPLAY_NONE = re.compile(r"(?:^|[;\s])display\s*:\s*none\b", re.IGNORECASE)
 _CELLS = ("td", "th")
 # Cells that are only a currency sign or an opening paren belong to the value after them; cells
 # that are only a closing paren or a percent sign belong to the value before them. Financial
@@ -71,8 +72,11 @@ def html_to_text(html: str) -> str:
         _unnest(title)
     for tag in soup(["script", "style", "title", "meta", "ix:header"]):
         tag.decompose()
-    # Other hidden content; only an inline style is seen here, since CSS rules aren't applied.
-    for tag in soup.find_all(style=re.compile(r"display:\s*none", re.IGNORECASE)):
+    # Other hidden content: an inline display:none (CSS allows space around the colon) or the hidden
+    # attribute. Only these are seen here, since CSS rules from <style> blocks aren't applied.
+    for tag in soup.find_all(style=_DISPLAY_NONE):
+        tag.decompose()
+    for tag in soup.find_all(hidden=True):
         tag.decompose()
     # Real HTML: a newline in the source is just whitespace, like a space. (A plain-text filing
     # has no block tags, and there the newlines are the only structure we get.)
