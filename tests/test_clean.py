@@ -33,6 +33,27 @@ def test_html_to_text_keeps_the_body_after_an_unclosed_head(html):
     assert html_to_text(html) == "Item 5.02 Departure"
 
 
+@pytest.mark.parametrize("hidden", [
+    '<div style="display:none">SECRET</div>',
+    '<div style="display : none">SECRET</div>',
+    '<div style="DISPLAY:\tNONE">SECRET</div>',
+    '<div style="color:red; display : none !important">SECRET</div>',
+    '<div style="color:red;display:none">SECRET</div>',
+    "<div hidden>SECRET</div>",
+    '<div hidden="hidden"><p>SECRET</p></div>',
+    '<span hidden="">SECRET</span>',
+], ids=["plain", "space-around-colon", "upper-tab", "in-longer-style", "no-space-after-semicolon",
+        "hidden-bare", "hidden-valued", "hidden-empty"])
+def test_html_to_text_drops_hidden_elements(hidden):
+    assert html_to_text(hidden + "<p>Item 5.02 Departure</p>") == "Item 5.02 Departure"
+
+
+@pytest.mark.parametrize("style", ["display:block", "display:inline-block", "mso-display:nonexistent"])
+def test_html_to_text_keeps_elements_that_are_not_display_none(style):
+    html = f'<div style="{style}">Item 5.02 Departure</div>'
+    assert html_to_text(html) == "Item 5.02 Departure"
+
+
 def test_html_to_text_keeps_nothing_from_a_well_formed_head():
     html = ('<html><head><title>8-K</title><meta charset="utf-8"><base href="/"><link rel="x">'
             '<style>p{}</style><script>var a=1;</script></head>'
