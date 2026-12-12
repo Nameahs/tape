@@ -383,6 +383,28 @@ def test_zero_width_characters_inside_a_word_are_removed():
     assert html_to_text("<p>Net\u200b sales\u2060 rose.</p>") == "Net sales rose."
 
 
+@pytest.mark.parametrize("mark", ["\u200e", "\u200f", "\u061c", "\u202a", "\u202e", "\u2066", "\u2069"])
+def test_directional_marks_before_an_item_heading_still_find_the_item(mark):
+    assert items_in(html_to_text(f"<p>{mark}Item 5.02 Departure of Directors</p>")) == ["5.02"]
+
+
+def test_soft_hyphen_inside_an_item_number_still_finds_the_item():
+    assert items_in(html_to_text("<p>Item 5.&shy;02 Departure</p>")) == ["5.02"]
+
+
+def test_signature_heading_behind_a_directional_mark_is_still_cut():
+    html = "<p>" + "Revenue rose. " * 10 + "</p><p>&lrm;SIGNATURES</p><p>Jane Doe</p>"
+    assert drop_boilerplate(html_to_text(html)) == ("Revenue rose. " * 10).strip()
+
+
+def test_soft_hyphens_are_removed_so_words_come_out_whole():
+    assert html_to_text("<p>an&shy;nounced a re\u00adstructuring</p>") == "announced a restructuring"
+
+
+def test_a_line_of_only_directional_marks_is_blank():
+    assert html_to_text("<p>Revenue rose.</p><p>&rlm;&lrm;</p><p>Costs fell.</p>") == "Revenue rose.\nCosts fell."
+
+
 def test_unicode_spaces_collapse_to_one_space():
     html = "<p>Net\u2002sales\u2009rose\u202f12%\u3000in\u00a0\u2003Q3.</p>"
     assert html_to_text(html) == "Net sales rose 12% in Q3."
