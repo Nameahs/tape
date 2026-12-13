@@ -662,6 +662,30 @@ def test_dashboard_survives_a_truncated_report(tmp_path, monkeypatch, capsys, ca
     assert "ignoring unreadable eval report" in caplog.text
 
 
+@pytest.mark.parametrize("command", ["evaluate", "dashboard"])
+@pytest.mark.parametrize("out", ["/", "out/", ".", "..", "out/..", ""])
+def test_out_that_names_no_file_is_rejected_before_touching_store(command, out, tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    with pytest.raises(SystemExit) as exc:
+        main([command, "--out", out])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert f"expected a file path, got {out!r}" in err
+    assert "Traceback" not in err
+    assert not path.exists()
+
+
+def test_out_in_a_subfolder_is_accepted(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    _seed(path)
+    out = tmp_path / "site" / "dash.html"
+
+    assert main(["dashboard", "--out", str(out)]) == 0
+    assert out.read_text().startswith("<!doctype html>")
+
+
 def _seed_outcomes(path, n=25):
     conn = db.connect(path)
     for i in range(n):

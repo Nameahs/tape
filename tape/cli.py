@@ -5,9 +5,11 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import re
 import sys
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from tape import db
@@ -215,8 +217,6 @@ def cmd_digest(args, settings, conn) -> int:
     # Print first so the digest reaches the job log even when delivery fails.
     print(text)
     if args.send:
-        import os
-
         import httpx
 
         from tape.notify import PartialSend, send_telegram
@@ -361,8 +361,6 @@ def _retry_truncated(args, settings, conn, since: str, only: list[str] | None) -
 
 
 def cmd_evaluate(args, settings, conn) -> int:
-    from pathlib import Path
-
     from tape.evaluate import (
         PRICE_LOOKBACK_DAYS,
         NotEnoughOutcomes,
@@ -397,8 +395,6 @@ def cmd_evaluate(args, settings, conn) -> int:
 
 
 def cmd_dashboard(args, settings, conn) -> int:
-    from pathlib import Path
-
     from tape.dashboard import write
 
     print(f"wrote {write(conn, Path(args.out), Path(args.report))}")
@@ -443,6 +439,15 @@ def _accession(value: str) -> str:
     if m is None:
         raise argparse.ArgumentTypeError(f"expected an accession number like 0000320193-26-000101, got {value!r}")
     return "-".join(m.groups())
+
+
+def _out_file(value: str) -> str:
+    """An --out path that names a file. A folder path ("out/", ".", "/") would only fail at the final rename,
+    after the work was done, and "/" makes write_atomic's temp-file name raise ValueError instead.
+    """
+    if not value.strip() or value.endswith(("/", os.sep)) or Path(value).name in ("", ".", ".."):
+        raise argparse.ArgumentTypeError(f"expected a file path, got {value!r}")
+    return value
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -509,10 +514,10 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--days", type=_days, default=None,
                    help="price filings accepted in the last N days (default 30; "
                         "raise it once after a backfill)")
-    e.add_argument("--out", default="out/eval.json")
+    e.add_argument("--out", type=_out_file, default="out/eval.json")
     e.set_defaults(fn=cmd_evaluate)
     ds = sub.add_parser("dashboard", help="write the static HTML dashboard")
-    ds.add_argument("--out", default="out/dashboard.html")
+    ds.add_argument("--out", type=_out_file, default="out/dashboard.html")
     ds.add_argument("--report", default="out/eval.json")
     ds.set_defaults(fn=cmd_dashboard)
     return p
