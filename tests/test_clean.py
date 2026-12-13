@@ -344,6 +344,23 @@ def test_source_newlines_inside_a_cell_are_spaces():
     assert html_to_text(html) == "Diluted earnings per share | $1.02"
 
 
+@pytest.mark.parametrize("br", ["<br>", "<br/>", "<BR />"])
+def test_a_line_break_inside_a_cell_separates_its_words(br):
+    html = (
+        f"<table><tr><td>Three Months Ended{br}March 31, 2026</td><td>Six Months{br}Ended</td></tr>"
+        f"<tr><td>Revenue{br}</td><td>{br}$412.5</td></tr></table>"
+    )
+    assert html_to_text(html).splitlines() == [
+        "Three Months Ended March 31, 2026 | Six Months Ended",
+        "Revenue | $412.5",
+    ]
+
+
+def test_inline_markup_inside_a_cell_still_reads_as_one_word():
+    html = "<table><tr><td>Net sales</td><td>$<span>1</span>,<b>284</b></td></tr></table>"
+    assert html_to_text(html) == "Net sales | $1,284"
+
+
 def test_layout_table_keeps_paragraphs_on_their_own_lines():
     html = (
         "<table><tr><td><p>First paragraph of the release.</p><p>Second paragraph.</p></td>"
