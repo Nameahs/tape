@@ -59,6 +59,9 @@ _CELLS = ("td", "th")
 _LEADS = frozenset("$€£¥(")
 _TRAILS = frozenset(")%")
 _CELL_SEP = " | "
+# A superscript that is only a footnote marker: up to three digits or one letter, either bare or in
+# parens, or a run of reference symbols. Ordinals ("10<sup>th</sup>") don't match and stay as they are.
+_FOOTNOTE = re.compile(r"\(?([0-9]{1,3}|[A-Za-z])\)?|([*\u2020\u2021\u00a7]{1,3})")
 # How far back from the budget a cut may move to end on a whole word. Further than this and the text
 # is one long run (a URL, a table rule), where a hard cut loses less than giving the room away.
 _CLIP_REACH = 40
@@ -123,9 +126,9 @@ def _unnest(title: Tag) -> None:
         anchor = node
 
 
-def _text_pieces(soup: BeautifulSoup, is_html: bool) -> list[str]:
-    """The document's text in one walk of the tree, with a newline around each block element and
-    for each <br>. A table row of plain cells comes out as one line (see `_flat_row`).
+def _text_pieces(soup: Tag, is_html: bool) -> list[str]:
+    """The text of `soup` (a document or one element) in one walk of the tree, with a newline
+    around each block element and for each <br>. A table row of plain cells comes out as one line (see `_flat_row`).
 
     The tree is read, never edited: bs4's insert/replace find a node by a linear scan of its
     parent's children, so editing a parent with thousands of block children is quadratic.
@@ -146,6 +149,8 @@ def _text_pieces(soup: BeautifulSoup, is_html: bool) -> list[str]:
         if isinstance(node, Tag):
             if node.name == "br":
                 pieces.append("\n")
+            elif node.name == "sup" and (marker := _footnote_marker(node, pieces)) is not None:
+                pieces.append(marker)
             elif is_html and node.name in _BLOCK_TAGS:
                 row = _flat_row(node) if node.name == "tr" else None
                 if row is not None:
@@ -163,6 +168,22 @@ def _text_pieces(soup: BeautifulSoup, is_html: bool) -> list[str]:
     return pieces
 
 
+def _footnote_marker(sup: Tag, before: list[str]) -> str | None:
+    """A superscript footnote marker that runs straight on from text, bracketed: "[2]", "[a]".
+
+    <sup> is inline, so "$0.45<sup>2</sup>" would read "$0.452", the marker becoming another digit
+    of the figure. None when the superscript isn't a bare marker or doesn't follow text directly,
+    so it is read like any other inline element.
+    """
+    prev = next((p for p in reversed(before) if p), "")
+    if not prev or prev[-1].isspace():
+        return None
+    m = _FOOTNOTE.fullmatch(_ZERO_WIDTH.sub("", sup.get_text()).strip())
+    if m is None:
+        return None
+    return f"[{m.group(1) or m.group(2)}]"
+
+
 def _flat_row(row: Tag) -> str | None:
     """A data row of a table as one line, its non-empty cells joined by " | ".
 
@@ -177,8 +198,13 @@ def _flat_row(row: Tag) -> str | None:
 
 
 def _cell_text(cell: Tag) -> str:
+    # Read with the same walk as the rest of the document rather than get_text(), which joins the
+    # cell's strings with nothing between them: a <br> in a header ("Three Months Ended<br>March 31")
+    # would glue the words on either side together. The cell holds no block tags (see `_flat_row`),
+    # so the walk adds a newline only for a <br>, and that collapses to a space here.
     # A cell holding only a zero-width space is a spacer, like an empty one.
-    return " ".join(_ZERO_WIDTH.sub("", cell.get_text()).split())
+    text = "".join(_text_pieces(cell, is_html=True))
+    return " ".join(_ZERO_WIDTH.sub("", text).split())
 
 
 def _join_cells(texts: Iterable[str]) -> str:
