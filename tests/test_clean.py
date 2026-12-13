@@ -361,6 +361,34 @@ def test_inline_markup_inside_a_cell_still_reads_as_one_word():
     assert html_to_text(html) == "Net sales | $1,284"
 
 
+@pytest.mark.parametrize(("html", "expected"), [
+    ("<p>diluted EPS of $0.45<sup>2</sup> for the quarter</p>", "diluted EPS of $0.45[2] for the quarter"),
+    ("<p>Adjusted EBITDA<sup>(1)</sup> rose</p>", "Adjusted EBITDA[1] rose"),
+    ("<p>Revenue of $5.0 billion<sup>*</sup></p>", "Revenue of $5.0 billion[*]"),
+    ("<p>Margin of 41%<sup>\u2020\u2020</sup></p>", "Margin of 41%[\u2020\u2020]"),
+    ("<p>Net sales $412.5<sup><span>3</span></sup>.</p>", "Net sales $412.5[3]."),
+    # A unit exponent can't be told from a marker; "m[2]" still can't be misread as a figure.
+    ("<p>area of 40 m<sup>2</sup></p>", "area of 40 m[2]"),
+])
+def test_a_footnote_marker_after_text_is_bracketed(html, expected):
+    assert html_to_text(html) == expected
+
+
+def test_a_footnote_marker_in_a_table_cell_is_bracketed():
+    html = "<table><tr><td>Revenue</td><td>$1,284<sup>(a)</sup></td></tr></table>"
+    assert html_to_text(html) == "Revenue | $1,284[a]"
+
+
+@pytest.mark.parametrize(("html", "expected"), [
+    ("<p>the 10<sup>th</sup> anniversary</p>", "the 10th anniversary"),  # an ordinal, not a marker
+    ("<p>see note <sup>4</sup></p>", "see note 4"),  # already separated by a space
+    ("<p><sup>1</sup> Non-GAAP measure.</p>", "1 Non-GAAP measure."),  # opens the footnote itself
+    ("<p>x<sup>1234</sup></p>", "x1234"),  # too long for a marker
+])
+def test_other_superscripts_read_as_plain_inline_text(html, expected):
+    assert html_to_text(html) == expected
+
+
 def test_layout_table_keeps_paragraphs_on_their_own_lines():
     html = (
         "<table><tr><td><p>First paragraph of the release.</p><p>Second paragraph.</p></td>"
