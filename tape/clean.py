@@ -211,8 +211,13 @@ def _join_cells(texts: Iterable[str]) -> str:
     parts: list[str] = []
     glue_next = False
     for text in texts:
-        if not text:  # spacer cell
+        compact = "".join(text.split())
+        if not compact:  # spacer cell
             continue
+        # A cell can hold two signs split by a space ("$&nbsp;(" or ")&nbsp;%"). Test it with the
+        # space removed and glue it without the space, so the value reads $(1,234), not $ ( | 1,234.
+        if set(compact) <= _LEADS | _TRAILS:
+            text = compact
         if parts and (glue_next or set(text) <= _TRAILS):
             parts[-1] += text
         else:

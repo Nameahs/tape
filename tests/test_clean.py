@@ -334,6 +334,24 @@ def test_income_statement_row_keeps_labels_and_periods_in_order():
     ]
 
 
+def test_a_cell_of_two_lead_signs_split_by_a_space_is_glued_to_the_value():
+    html = (
+        "<table><tr><td>Net loss</td><td>$&nbsp;(</td><td>1,234</td><td>)</td></tr>"
+        "<tr><td>Other</td><td>\u20ac (</td><td>56</td><td>)</td></tr></table>"
+    )
+    assert html_to_text(html).splitlines() == ["Net loss | $(1,234)", "Other | \u20ac(56)"]
+
+
+def test_a_cell_of_two_trail_signs_split_by_a_space_is_glued_to_the_value():
+    html = "<table><tr><td>Margin</td><td>(2.1</td><td>)&nbsp;%</td><td>3.0</td></tr></table>"
+    assert html_to_text(html) == "Margin | (2.1)% | 3.0"
+
+
+def test_a_cell_holding_a_sign_and_a_value_is_not_treated_as_a_sign():
+    html = "<table><tr><td>Cash</td><td>$ 5</td><td>12</td><td>% 7</td></tr></table>"
+    assert html_to_text(html) == "Cash | $ 5 | 12 | % 7"
+
+
 def test_spacer_rows_and_cells_are_dropped():
     html = "<table><tr><td>&#160;</td><td></td></tr><tr><td>A</td><td> </td><td>B</td></tr></table>"
     assert html_to_text(html) == "A | B"
