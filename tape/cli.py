@@ -390,15 +390,33 @@ def cmd_evaluate(args, settings, conn) -> int:
         print(f"not enough outcomes to evaluate yet: {e.have} of {e.need}; report not written")
         return 0
     print(format_report(report))
-    write_atomic(Path(args.out), report.to_json())
+    try:
+        write_atomic(Path(args.out), report.to_json())
+    except OSError as e:
+        # Outcomes added above are already stored; only the report file is missing.
+        return _write_failed(args.out, e)
     return 0
 
 
 def cmd_dashboard(args, settings, conn) -> int:
     from tape.dashboard import write
 
-    print(f"wrote {write(conn, Path(args.out), Path(args.report))}")
+    try:
+        out = write(conn, Path(args.out), Path(args.report))
+    except OSError as e:
+        return _write_failed(args.out, e)
+    print(f"wrote {out}")
     return 0
+
+
+def _write_failed(path: str, e: OSError) -> int:
+    """Report an output file that couldn't be written (a full disk, a folder or file in the way) in one line.
+    The nightly job's stderr is read by the agent, and a traceback would make "disk full" look like a bug;
+    the traceback stays in the log under -v. Any file already at the path is left as it was.
+    """
+    log.info("could not write %s", path, exc_info=e)
+    print(f"error: could not write {path}: {e.strerror or e}", file=sys.stderr)
+    return 1
 
 
 # The longest window any command accepts. Every window becomes a timedelta subtracted from now, and one
