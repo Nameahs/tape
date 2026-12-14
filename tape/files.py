@@ -28,7 +28,7 @@ def write_atomic(path: Path, text: str) -> None:
         mode: int | None = stat.S_IMODE(path.stat().st_mode)
     except FileNotFoundError:
         mode = None
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    tmp = path.with_name(_temp_name(path.name))
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             if mode is not None:
@@ -42,6 +42,25 @@ def write_atomic(path: Path, text: str) -> None:
         tmp.unlink(missing_ok=True)
         raise
     _fsync_dir(path.parent)
+
+
+# The longest file name, in bytes, that ext4, XFS, APFS and most other filesystems accept.
+NAME_MAX = 255
+
+
+def _temp_name(name: str) -> str:
+    """`.{name}.{pid}.tmp`, with name shortened so the whole thing fits in NAME_MAX bytes.
+
+    The temp file sits beside the target, so a target name close to the limit would otherwise give a temp
+    name the filesystem refuses, and the write would fail naming a file the caller never asked for. The cut
+    falls on a character boundary, so a multi-byte name stays valid UTF-8.
+    """
+    suffix = f".{os.getpid()}.tmp"
+    room = NAME_MAX - 1 - len(suffix)
+    encoded = os.fsencode(name)
+    if len(encoded) > room:
+        name = encoded[:room].decode("utf-8", errors="ignore")
+    return f".{name}{suffix}"
 
 
 def _fsync_dir(folder: Path) -> None:
