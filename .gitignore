@@ -9,3 +9,6 @@ data/
 *.db
 out/
 *.db.lock
+.coverage
+.coverage.*
+htmlcov/
