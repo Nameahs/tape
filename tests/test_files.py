@@ -195,3 +195,24 @@ def test_write_atomic_gives_a_new_file_the_umask_default(tmp_path):
     finally:
         os.umask(old_umask)
     assert path.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("name", ["a" * 250 + ".html", "é" * 125 + ".html"])
+def test_write_atomic_handles_a_name_at_the_filesystem_limit(tmp_path, name):
+    # The target name fits in 255 bytes; the temp file beside it must too.
+    path = tmp_path / name
+    assert len(os.fsencode(name)) <= 255
+    write_atomic(path, "hello")
+    assert path.read_text() == "hello"
+    write_atomic(path, "again")
+    assert path.read_text() == "again"
+    assert os.listdir(tmp_path) == [name]
+
+
+def test_temp_name_is_cut_on_a_character_boundary():
+    from tape.files import NAME_MAX, _temp_name
+
+    temp = _temp_name("é" * 125 + ".html")
+    assert temp.startswith(".é") and temp.endswith(f".{os.getpid()}.tmp")
+    assert len(os.fsencode(temp)) <= NAME_MAX
+    assert _temp_name("b.txt") == f".b.txt.{os.getpid()}.tmp"
