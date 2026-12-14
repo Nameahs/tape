@@ -1330,6 +1330,35 @@ def test_retry_lists_deadline_cut_filings_only_in_the_window(tmp_path, monkeypat
     assert capsys.readouterr().out.split()[:2] == ["cut", acc]
 
 
+def test_retry_lists_a_deadline_cut_filing_named_by_accession_outside_the_window(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    acc, _ = _cut_store(path, days_ago=10)
+    assert main(["retry", "--accession", acc]) == 0
+    assert capsys.readouterr().out.split()[:2] == ["cut", acc]
+
+
+@respx.mock
+def test_retry_truncated_fetches_a_filing_named_by_accession_outside_the_window(tmp_path, monkeypatch, capsys):
+    from tests.test_edgar import _mock_filing
+
+    path = _edgar_env(tmp_path, monkeypatch)
+    acc, _ = _cut_store(path, days_ago=30)
+    _mock_filing(respx)
+    assert main(["retry", "--truncated", "--accession", acc]) == 0
+    assert capsys.readouterr().out.startswith("fetched 1 in full")
+    with closing(db.connect(path)) as conn:
+        assert [r["accession_no"] for r in db.unscored(conn)] == [acc]
+
+
+def test_retry_truncated_with_score_on_an_accession_that_is_not_cut(tmp_path, monkeypatch, capsys):
+    path = _edgar_env(tmp_path, monkeypatch)
+    stuck, _ = _given_up_store(path)
+    assert main(["retry", "--truncated", "--score", "--accession", stuck]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "cleared 1 to score; the next pass retries them", f"{stuck} is not deadline-cut; nothing re-fetched"]
+
+
 @respx.mock
 def test_retry_truncated_fetches_again_and_queues_for_scoring(tmp_path, monkeypatch, capsys):
     from tests.test_edgar import _mock_filing

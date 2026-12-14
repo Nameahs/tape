@@ -638,24 +638,25 @@ _REPORTED = ("(b.digested_at IS NOT NULL OR b.sent_at IS NOT NULL"
              " OR trim(COALESCE(b.brief_text, ''), ' ' || char(9, 10, 13)) <> '')")
 
 
-def cut_at_deadline_since(conn: sqlite3.Connection, since_iso: str,
+def cut_at_deadline_since(conn: sqlite3.Connection, since_iso: str | None,
                           accessions: list[str] | None = None) -> list[sqlite3.Row]:
-    """Filings accepted at or after `since_iso` whose text came from a document cut off at the download
-    deadline and that no brief or digest has reported yet, oldest first; with `accessions`, only those
-    among them. Each row has what `Edgar.fetch` needs to fetch the filing again.
+    """Filings accepted at or after `since_iso` (any time, if None) whose text came from a document cut off
+    at the download deadline and that no brief or digest has reported yet, oldest first; with `accessions`,
+    only those among them. Each row has what `Edgar.fetch` needs to fetch the filing again.
     """
     if accessions is not None and not accessions:
         return []
     only = f"AND f.accession_no IN ({','.join('?' * len(accessions))})" if accessions else ""
+    window = "" if since_iso is None else "AND julianday(f.accepted_at) >= julianday(?)"
     return conn.execute(
         f"""
         SELECT f.accession_no, f.cik, f.company, f.form, f.url, f.accepted_at
         FROM filings f LEFT JOIN briefs b USING (accession_no)
-        WHERE f.cut_at_deadline = 1 AND julianday(f.accepted_at) >= julianday(?)
+        WHERE f.cut_at_deadline = 1 {window}
           AND NOT COALESCE({_REPORTED}, 0) {only}
         ORDER BY julianday(f.accepted_at), f.accession_no
         """,
-        (since_iso, *(accessions or ())),
+        (*(() if since_iso is None else (since_iso,)), *(accessions or ())),
     ).fetchall()
 
 

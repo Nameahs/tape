@@ -77,7 +77,8 @@ just one with `--accession ACC`, and the next pass tries them again. An `--acces
 or a backfill sees the filing again, so for an older one follow with `tape backfill --days N`.
 
 `tape retry` also lists filings from the last 7 days (`--days N` for more) whose text came from a document
-EDGAR was still sending at the download deadline, so their score may have missed the end of it.
+EDGAR was still sending at the download deadline, so their score may have missed the end of it. With
+`--accession ACC` the window doesn't apply: a named filing is listed or re-fetched however old it is.
 `tape retry --truncated` fetches those again right away (under the pipeline lock, so it exits 1 if a pass is
 running). One that now arrives in full replaces the stored text and is scored again by the next pass, unless
 its text is the same as what was stored (the cut came after the part that is scored): then only the cut flag is
