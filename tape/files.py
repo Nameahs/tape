@@ -11,8 +11,13 @@ def write_atomic(path: Path, text: str) -> None:
 
     Always UTF-8: the dashboard declares that charset, and a scheduled job's locale may be ASCII.
 
+    A symlink at path is written through: the file it points to is replaced and the link stays.
+    Renaming over the link itself would turn it into a plain file and leave the target stale.
+
     Raises OSError on failure, with any existing file at path untouched.
     """
+    # Non-strict, so a dangling link still resolves to the file it should create.
+    path = Path(path).resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
