@@ -146,3 +146,52 @@ def test_eval_report_with_non_ascii_text_is_read_under_an_ascii_locale(tmp_path)
     result = run_in_ascii_locale(code, str(path))
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "True", result.stderr
+
+
+def test_write_atomic_writes_through_a_symlink(tmp_path):
+    target = tmp_path / "served" / "dashboard.html"
+    target.parent.mkdir()
+    target.write_text("old")
+    link = tmp_path / "dashboard.html"
+    link.symlink_to(target)
+
+    write_atomic(link, "new")
+
+    assert link.is_symlink()
+    assert target.read_text() == "new"
+    assert os.listdir(target.parent) == ["dashboard.html"]
+
+
+def test_write_atomic_creates_the_target_of_a_dangling_symlink(tmp_path):
+    target = tmp_path / "served" / "dashboard.html"
+    link = tmp_path / "dashboard.html"
+    link.symlink_to(target)
+
+    write_atomic(link, "new")
+
+    assert link.is_symlink()
+    assert target.read_text() == "new"
+
+
+@pytest.mark.parametrize("mode", [0o644, 0o600])
+def test_write_atomic_keeps_the_existing_files_permissions(tmp_path, mode):
+    path = tmp_path / "dashboard.html"
+    path.write_text("old")
+    path.chmod(mode)
+    old_umask = os.umask(0o022 if mode == 0o600 else 0o077)
+    try:
+        write_atomic(path, "new")
+    finally:
+        os.umask(old_umask)
+    assert path.read_text() == "new"
+    assert path.stat().st_mode & 0o777 == mode
+
+
+def test_write_atomic_gives_a_new_file_the_umask_default(tmp_path):
+    path = tmp_path / "dashboard.html"
+    old_umask = os.umask(0o077)
+    try:
+        write_atomic(path, "new")
+    finally:
+        os.umask(old_umask)
+    assert path.stat().st_mode & 0o777 == 0o600

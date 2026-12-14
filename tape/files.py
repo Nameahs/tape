@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 
 
@@ -11,12 +12,27 @@ def write_atomic(path: Path, text: str) -> None:
 
     Always UTF-8: the dashboard declares that charset, and a scheduled job's locale may be ASCII.
 
+    A symlink at path is written through: the file it points to is replaced and the link stays.
+    Renaming over the link itself would turn it into a plain file and leave the target stale.
+
+    An existing file keeps its permissions; a new one gets the umask default. The temp file would
+    otherwise bring the job's umask with it, and a dashboard opened up with chmod 644 would go back to
+    600 on the next scheduled run.
+
     Raises OSError on failure, with any existing file at path untouched.
     """
+    # Non-strict, so a dangling link still resolves to the file it should create.
+    path = Path(path).resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        mode: int | None = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        mode = None
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
         with open(tmp, "w", encoding="utf-8") as f:
+            if mode is not None:
+                os.fchmod(f.fileno(), mode)
             f.write(text)
             f.flush()
             # Without this the rename can reach the journal before the data, and a crash leaves path empty.
