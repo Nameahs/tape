@@ -910,6 +910,14 @@ def test_cut_at_deadline_since_lists_only_deadline_cuts_in_the_window(conn):
     assert _cut_accessions(conn, accessions=[]) == []
 
 
+def test_cut_at_deadline_since_without_a_window_lists_every_deadline_cut(conn):
+    old = _cut(conn, 1, accepted_at="2025-01-06T10:00:00-05:00")
+    recent = _cut(conn, 2)
+    db.upsert_filing(conn, make_filing(3, truncated=True))  # size cut
+    assert _cut_accessions(conn, since=None) == [old, recent]
+    assert _cut_accessions(conn, since=None, accessions=[old]) == [old]
+
+
 def test_cut_at_deadline_since_leaves_out_filings_already_reported(conn):
     unrouted = _cut(conn, 1)
     pending = _cut(conn, 2)

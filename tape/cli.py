@@ -287,7 +287,9 @@ def cmd_retry(args, settings, conn) -> int:
     deadline. --score/--fetch put given-up filings back in the queue (only the store changes: the next `tape run`,
     or backfill for fetches, does the actual retrying); --truncated fetches the cut ones again now.
     """
-    since = (datetime.now(UTC) - timedelta(days=args.days)).isoformat()
+    # The window keeps the unattended morning retry off weeks of history; a filing named by accession number
+    # is wanted whenever it was accepted.
+    since = None if args.accession is not None else (datetime.now(UTC) - timedelta(days=args.days)).isoformat()
     only = None if args.accession is None else [args.accession]
     if not (args.score or args.fetch or args.truncated):
         score_rows = [r for r in db.given_up(conn) if args.accession in (None, r["accession_no"])]
@@ -314,7 +316,7 @@ def cmd_retry(args, settings, conn) -> int:
     return 0
 
 
-def _retry_truncated(args, settings, conn, since: str, only: list[str] | None) -> int:
+def _retry_truncated(args, settings, conn, since: str | None, only: list[str] | None) -> int:
     """`tape retry --truncated`, which (unlike clearing failures) changes text and scores a pass may be reading,
     so it takes the pipeline lock itself. --score/--fetch alongside it are applied first, under the same lock.
     """
@@ -347,7 +349,9 @@ def _retry_truncated(args, settings, conn, since: str, only: list[str] | None) -
     except httpx.HTTPError as e:
         return _edgar_failed(e)
     if report is None:
-        print(f"no deadline-cut filings in the last {args.days} days")
+        # Reached with an accession number only when --score or --fetch cleared it: it isn't deadline-cut.
+        print(f"{args.accession} is not deadline-cut; nothing re-fetched" if args.accession is not None
+              else f"no deadline-cut filings in the last {args.days} days")
         return 0
     line = f"fetched {report.full} in full (the next pass scores them again); "
     if report.unchanged:
@@ -523,7 +527,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="fetch again the filings stored from a document cut off at the download deadline; one "
                          "that comes back whole is scored again by the next pass, unless it was already reported")
     rt.add_argument("--days", type=_days, default=7,
-                    help="how far back to look for deadline-cut filings, by acceptance time (default 7)")
+                    help="how far back to look for deadline-cut filings, by acceptance time (default 7); "
+                         "a filing named with --accession is found however old it is")
     rt.add_argument("--accession", type=_accession, help="only this accession number")
     rt.set_defaults(fn=cmd_retry)
     e = sub.add_parser("evaluate", help="pull prices, compute abnormal returns, compare to baselines")
