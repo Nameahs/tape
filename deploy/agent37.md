@@ -67,8 +67,10 @@ days reaches the previous Friday across a Monday holiday. A daily index is dated
 A pass that thinks it missed something ends its summary with `gap`, and `tape stats` counts them.
 EDGAR is closed on federal holidays, which aren't the market's: it is closed on Columbus Day and Veterans
 Day and open on Good Friday. A backfill that finds no daily index for any other weekday logs a warning
-naming the date, ends its summary with `missing_days=N` and is counted in `tape stats` too. The next
-morning's window retries the day, and once a day has aged out of it, rerun with a wider `--days`.
+naming the date, ends its summary with `missing_days=N` and is counted in `tape stats` too. So does an
+index EDGAR still fails to serve (5xx, timeout) after retries: the backfill moves on to the next day, and
+only stops, with exit status 75, after 3 failed indexes in a row. The next morning's window retries the
+day, and once a day has aged out of it, rerun with a wider `--days`.
 
 A filing Jev rejected, or one EDGAR kept failing to serve, is given up on after three attempts and
 `tape stats` counts it. `tape retry` lists them with the last error. Once the cause is fixed (a key, a
@@ -100,7 +102,7 @@ at 7:00 am.
 
 | Status | Meaning |
 | --- | --- |
-| 0 | Pass finished. `blocked` at the end of the summary means EDGAR blocked part of it; the rest was scored. `outage` means EDGAR failed to serve some filings (timeouts, 5xx, or a page that isn't a filing index); they stay queued for a later pass and the rest was scored. `gap` means filings may have scrolled off the feed before this pass. `missing_days=N` means a backfill found no daily index for N weekdays. |
+| 0 | Pass finished. `blocked` at the end of the summary means EDGAR blocked part of it; the rest was scored. `outage` means EDGAR failed to serve some filings (timeouts, 5xx, or a page that isn't a filing index); they stay queued for a later pass and the rest was scored. `gap` means filings may have scrolled off the feed before this pass. `missing_days=N` means a backfill found no daily index, or failed to read it, for N weekdays. |
 | 2 | Bad configuration or command line. One line on stderr starting `error:` (or argparse's usage message) says what to fix; rerunning won't help until it's fixed. |
 | 75 | EDGAR blocked the host or could not be reached. One line on stderr says which; try again later (a block usually lifts in about 10 minutes). A `tape run` whose feed failed has still scored the filings it had stored. The run is still recorded in `tape stats`. |
 | other | A real failure. Rerun with `-v` for the traceback. |
