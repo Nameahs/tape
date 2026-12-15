@@ -20,7 +20,7 @@ See [architecture.md](architecture.md) for the full design and [deploy/agent37.m
 ```bash
 pip install -e ".[dev,prices]"
 export TYPESAFE_API_KEY=...                      # from the TypeSafe console
-export TAPE_USER_AGENT="Tape you@example.com"    # the SEC requires a contact
+export TAPE_USER_AGENT="Tape Jane Doe jane@yourfirm.com"  # the SEC requires a real contact
 
 tape init                # create the SQLite store
 tape run                 # one pass: ingest new 8-Ks, score, route
@@ -53,7 +53,7 @@ doesn't need it. The other commands only read the store, or write a single brief
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `TYPESAFE_API_KEY` | none | Jev API key |
-| `TAPE_USER_AGENT` | placeholder | Contact string sent to the SEC, e.g. `Tape you@example.com`; `run` and `backfill` refuse to start without an email in it |
+| `TAPE_USER_AGENT` | placeholder | Contact string sent to the SEC, e.g. `Tape Jane Doe jane@yourfirm.com`; `run` and `backfill` refuse to start without an email in it, or with a placeholder address on a reserved domain such as `example.com` |
 | `TAPE_DB_PATH` | `data/tape.db` | SQLite file; the cached SEC ticker map (refreshed daily) is kept in the same folder |
 | `TAPE_JEV_MODEL` | `jev-latest` | Jev model name. Update `TAPE_JEV_PRICE_PER_M` when you change it if the new model is priced differently |
 | `TAPE_JEV_PRICE_PER_M` | `0.042` | USD per million input tokens, used for each score's `cost_usd` (output tokens aren't billed). Must not be negative; `0` is accepted. The cost is stored when a filing is scored, so a change applies to filings scored afterwards and existing rows keep their figure; `tape stats` and the dashboard add up the stored costs |
