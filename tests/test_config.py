@@ -239,11 +239,16 @@ def test_jev_price_may_be_zero(monkeypatch):
 @pytest.mark.parametrize(
     "ua",
     [
-        "Tape you@example.com",
+        "Tape jane@acme.co",
         "  Acme Research ops@acme.co  ",
         "a@b.io",
-        "Tape <you@example.com>",
-        "Tape you@example.com (ops)",
+        "Tape <jane@acme.co>",
+        "Tape jane@acme.co (ops)",
+        # Lookalikes of the reserved names are real domains someone could own.
+        "Tape jane@example.co",
+        "Tape jane@notexample.com",
+        "Tape jane@example.com.au",
+        "Tape jane@testing.io",
     ],
 )
 def test_require_contact_accepts_a_name_and_email(ua):
@@ -262,6 +267,41 @@ def test_require_contact_rejects_a_missing_contact(ua):
 
     with pytest.raises(ValueError, match="TAPE_USER_AGENT"):
         require_contact(ua)
+
+
+@pytest.mark.parametrize(
+    "ua",
+    [
+        "Tape you@example.com",
+        "Tape you@example.net",
+        "Tape you@example.org",
+        "Tape <you@EXAMPLE.COM>",
+        "Tape you@mail.example.com",
+        "Tape you@acme.example",
+        "Tape you@acme.test",
+        "Tape you@acme.invalid",
+        "Tape you@acme.localhost",
+        "Tape you@Acme.TEST",
+    ],
+)
+def test_require_contact_rejects_a_reserved_documentation_domain(ua):
+    from tape.config import ConfigError, require_contact
+
+    with pytest.raises(ConfigError, match="placeholder address"):
+        require_contact(ua)
+
+
+def test_require_contact_error_example_does_not_itself_pass():
+    """The address the error suggests must not be one the check would then accept."""
+    import re
+
+    from tape.config import ConfigError, require_contact
+
+    with pytest.raises(ConfigError) as excinfo:
+        require_contact("")
+    example = re.search(r"e\.g\. '([^']*)'", str(excinfo.value)).group(1)
+    with pytest.raises(ConfigError):
+        require_contact(example)
 
 
 def test_sensible_thresholds_have_nothing_unreachable(monkeypatch, caplog):

@@ -232,9 +232,28 @@ def require_contact(user_agent: str) -> str:
     if not local or not host or not tld:
         raise ConfigError(
             f"TAPE_USER_AGENT must include a contact email for the SEC, e.g. "
-            f"'Tape you@example.com'; got {user_agent!r}"
+            f"'Tape Jane Doe <your email>'; got {user_agent!r}"
+        )
+    if _is_reserved_domain(domain):
+        # A pasted doc example passes the shape check, but then the SEC has no one to warn before
+        # throttling or blocking the tool, which is the reason the header is required at all.
+        raise ConfigError(
+            f"TAPE_USER_AGENT uses the placeholder address {address!r}; replace it with a real email "
+            f"the SEC can reach you at"
         )
     return user_agent.strip()
+
+
+# RFC 2606 / RFC 6761: names reserved for documentation and testing, which never route mail.
+_RESERVED_DOMAINS = ("example.com", "example.net", "example.org")
+_RESERVED_TLDS = ("example", "test", "invalid", "localhost")
+
+
+def _is_reserved_domain(domain: str) -> bool:
+    domain = domain.lower()
+    if domain.rpartition(".")[2] in _RESERVED_TLDS:
+        return True
+    return any(domain == d or domain.endswith("." + d) for d in _RESERVED_DOMAINS)
 
 
 @dataclass(frozen=True)

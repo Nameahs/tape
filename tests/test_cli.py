@@ -298,7 +298,7 @@ def test_longest_window_still_runs(argv, tmp_path, monkeypatch, capsys):
 
 def _config_env(tmp_path, monkeypatch):
     monkeypatch.setenv("TAPE_DB_PATH", str(tmp_path / "t.db"))
-    monkeypatch.setenv("TAPE_USER_AGENT", "Tape test@example.com")
+    monkeypatch.setenv("TAPE_USER_AGENT", "Tape test@acme.co")
     monkeypatch.setenv("TYPESAFE_API_KEY", "key")
 
 
@@ -900,7 +900,7 @@ def _edgar_env(tmp_path, monkeypatch):
 
     path = tmp_path / "t.db"
     monkeypatch.setenv("TAPE_DB_PATH", str(path))
-    monkeypatch.setenv("TAPE_USER_AGENT", "Tape test@example.com")
+    monkeypatch.setenv("TAPE_USER_AGENT", "Tape test@acme.co")
     monkeypatch.setattr("tape.edgar.time.sleep", lambda _s: None)
     jev = FakeJev()
     monkeypatch.setattr("tape.cli._jev", lambda _settings: jev)
@@ -1403,7 +1403,7 @@ def test_retry_truncated_waits_for_a_running_pass(tmp_path, monkeypatch, capsys)
 
     path = tmp_path / "t.db"
     monkeypatch.setenv("TAPE_DB_PATH", str(path))
-    monkeypatch.setenv("TAPE_USER_AGENT", "Tape test@example.com")
+    monkeypatch.setenv("TAPE_USER_AGENT", "Tape test@acme.co")
     _cut_store(path)
     with pipeline_lock(path):
         assert main(["retry", "--truncated"]) == 1
@@ -1516,7 +1516,7 @@ def test_retry_truncated_reports_filings_left_when_edgar_is_down(tmp_path, monke
 def test_retry_truncated_unknown_accession_is_an_error(tmp_path, monkeypatch, capsys):
     path = tmp_path / "t.db"
     monkeypatch.setenv("TAPE_DB_PATH", str(path))
-    monkeypatch.setenv("TAPE_USER_AGENT", "Tape test@example.com")
+    monkeypatch.setenv("TAPE_USER_AGENT", "Tape test@acme.co")
     _cut_store(path)
     assert main(["retry", "--truncated", "--accession", "0000000000-00-000000"]) == 1
     assert "is not a given-up or deadline-cut filing" in capsys.readouterr().err
