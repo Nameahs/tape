@@ -452,6 +452,19 @@ def test_daily_index_plain_403_is_none(caplog):
 
 
 @respx.mock
+@pytest.mark.parametrize("status", [500, 503])
+def test_daily_index_server_error_raises(monkeypatch, status):
+    # A 5xx left after Edgar.get's retries is a failed read, not a day without an index: returning None
+    # would count the day as missing when EDGAR may well have published it.
+    monkeypatch.setattr("tape.edgar.time.sleep", lambda _s: None)
+    route = respx.get("https://www.sec.gov/Archives/edgar/daily-index/2026/QTR4/form.20261014.idx").respond(status)
+    with pytest.raises(httpx.HTTPStatusError) as raised:
+        Edgar("ua", per_second=1000).daily_8k(date(2026, 10, 14))
+    assert raised.value.response.status_code == status
+    assert route.call_count > 1  # retried before giving up
+
+
+@respx.mock
 def test_daily_index_block_page_raises():
     respx.get("https://www.sec.gov/Archives/edgar/daily-index/2026/QTR4/form.20261013.idx").respond(
         403, text=RATE_LIMIT_PAGE)

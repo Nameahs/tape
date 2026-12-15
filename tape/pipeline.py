@@ -378,11 +378,27 @@ def backfill(conn: sqlite3.Connection, edgar: Edgar, jev: SystemOneClient, setti
         if skipped:
             log.warning("backfill window starts before EDGAR's first daily index (%s); skipping %d earlier days",
                         EDGAR_DAILY_INDEX_START, skipped)
+        index_failures = 0
         for offset in range(days - skipped, 0, -1):
             day = end - timedelta(days=offset)
             if day.weekday() >= 5:
                 continue
-            refs = edgar.daily_8k(day)
+            try:
+                refs = edgar.daily_8k(day)
+            except EdgarBlockedError:
+                raise
+            except httpx.HTTPError as e:
+                # Edgar.get has already retried. One bad index file must not leave every later day unread (the
+                # window runs oldest first, so a rerun would stop at the same file); several in a row is EDGAR
+                # being down, and walking on would only fail the rest of the window the same way.
+                stats.missing_days += 1
+                index_failures += 1
+                if index_failures >= FETCH_OUTAGE_STOP_AFTER:
+                    stats.outage = True
+                    raise
+                log.warning("daily index for %s failed (%s); its filings were not read", day, e)
+                continue
+            index_failures = 0
             if refs is None and is_federal_holiday(day):
                 # EDGAR is closed. Still asked, so an index EDGAR did publish on a holiday is read.
                 log.info("no daily index for %s, a federal holiday", day)

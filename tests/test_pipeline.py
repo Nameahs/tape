@@ -76,6 +76,45 @@ def test_backfill_keeps_going_after_a_weekday_with_no_index(conn):
 
 
 @respx.mock
+@pytest.mark.parametrize("failure", [httpx.Response(500), httpx.ConnectTimeout("timed out")], ids=["500", "timeout"])
+def test_backfill_keeps_going_after_a_daily_index_that_fails(conn, monkeypatch, caplog, failure):
+    # One bad index file weeks back must not leave every later day of the window unread.
+    monkeypatch.setattr("tape.edgar.time.sleep", lambda _s: None)
+    respx.get(IDX.format("20261013")).mock(side_effect=[failure] * 4)
+    respx.get(IDX.format("20261014")).respond(200, text=(FIX / "form.idx").read_text())
+    _mock_filing(respx)
+    with caplog.at_level("WARNING", logger="tape.pipeline"):
+        stats = backfill(conn, Edgar("ua", per_second=1000), FakeJev(), Settings(), days=2, end=date(2026, 10, 15))
+    assert stats.missing_days == 1 and stats.scored == 1
+    assert "daily index for 2026-10-13 failed" in caplog.text
+    [run] = _runs(conn)
+    assert run["error"] is None and run["missing_days"] == 1 and not run["outage"]
+
+
+@respx.mock
+def test_backfill_stops_when_daily_indexes_keep_failing(conn, monkeypatch):
+    # FETCH_OUTAGE_STOP_AFTER index failures in a row: EDGAR is down, so stop rather than walk on.
+    monkeypatch.setattr("tape.edgar.time.sleep", lambda _s: None)
+    days = [respx.get(IDX.format(f"202610{d}")).respond(503) for d in (13, 14, 15, 16)]
+    with pytest.raises(httpx.HTTPStatusError):
+        backfill(conn, Edgar("ua", per_second=1000), FakeJev(), Settings(), days=4, end=date(2026, 10, 17))
+    assert [r.called for r in days] == [True, True, True, False]
+    [run] = _runs(conn)
+    assert run["error"].startswith("HTTPStatusError") and run["outage"]
+    assert run["missing_days"] == pipeline.FETCH_OUTAGE_STOP_AFTER
+
+
+@respx.mock
+def test_backfill_index_failures_must_be_in_a_row_to_stop(conn, monkeypatch):
+    monkeypatch.setattr("tape.edgar.time.sleep", lambda _s: None)
+    for d in (12, 13, 15, 16):  # Columbus Day too: a failed read on a holiday is still a failed read
+        respx.get(IDX.format(f"202610{d}")).respond(503)
+    respx.get(IDX.format("20261014")).respond(200, text="")
+    stats = backfill(conn, Edgar("ua", per_second=1000), FakeJev(), Settings(), days=5, end=date(2026, 10, 17))
+    assert stats.missing_days == 4
+
+
+@respx.mock
 def test_backfill_does_not_count_a_weekend_or_a_quiet_day(conn, caplog):
     respx.get(IDX.format("20261009")).respond(200, text="")  # an index with no 8-Ks in it
     # end=Mon Oct 12 with days=3 covers Fri 9, Sat 10, Sun 11; the weekend is never requested.
