@@ -65,9 +65,10 @@ this picks them up. When nothing was missed it costs one request per day read an
 days reaches the previous Friday across a Monday holiday. A daily index is dated by filing date, so an
 8-K accepted after 5:30 pm appears in the next business day's index and is picked up a day later.
 A pass that thinks it missed something ends its summary with `gap`, and `tape stats` counts them.
-A backfill that finds no daily index for a weekday logs a warning naming the date, ends its summary with
-`missing_days=N` and is counted in `tape stats` too. On a market holiday that's expected. Otherwise the
-next morning's window retries the day, and once a day has aged out of it, rerun with a wider `--days`.
+EDGAR is closed on federal holidays, which aren't the market's: it is closed on Columbus Day and Veterans
+Day and open on Good Friday. A backfill that finds no daily index for any other weekday logs a warning
+naming the date, ends its summary with `missing_days=N` and is counted in `tape stats` too. The next
+morning's window retries the day, and once a day has aged out of it, rerun with a wider `--days`.
 
 A filing Jev rejected, or one EDGAR kept failing to serve, is given up on after three attempts and
 `tape stats` counts it. `tape retry` lists them with the last error. Once the cause is fixed (a key, a

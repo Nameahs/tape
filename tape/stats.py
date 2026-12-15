@@ -129,7 +129,8 @@ class Stats:
     blocked_runs: int = 0
     # Of those, how many found the feed had moved on past filings they never saw.
     feed_gap_runs: int = 0
-    # Weekdays those runs found no daily index for, summed per run: overlapping backfills count a day twice.
+    # Weekdays those runs found no daily index for, federal holidays aside, summed per run: overlapping backfills
+    # count a day twice.
     missing_index_days: int = 0
     # Of those, how many EDGAR failed to serve filings to; a later pass or backfill fetches them.
     outage_runs: int = 0
@@ -270,7 +271,7 @@ def format_stats(s: Stats) -> str:
     if s.missing_index_days:
         lines.append(
             f"Backfills found no daily index {s.missing_index_days:,} time(s) in window; each backfill covering "
-            "a day counts it (expected for a market holiday, otherwise tape backfill --days N retries it)"
+            "a day counts it; federal holidays don't count (tape backfill --days N retries them)"
         )
     if s.given_up:
         lines.append(
