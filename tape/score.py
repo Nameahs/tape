@@ -82,7 +82,10 @@ def _raw_json(resp: Any) -> str:
 
 
 def _probability(value: Any) -> float | None:
-    """value as a float if it is a finite number in 0..1, else None."""
+    """value as a float if it is a finite number in 0..1, else None. A bool is not a number here, though float()
+    would take True as 1.0."""
+    if isinstance(value, bool):
+        return None
     try:
         number = float(value)
     except (TypeError, ValueError):
@@ -175,6 +178,9 @@ def _answer(answers: Any, name: str, attr: str) -> Any:
 
 
 def _in_range(name: str, value: Any, low: float, high: float) -> float:
+    # float(True) is 1.0, so a boolean would otherwise be stored as a real score.
+    if isinstance(value, bool):
+        raise InvalidAnswerError(f"Jev's {name} answer {value!r} is not a number")
     try:
         number = float(value)
     except (TypeError, ValueError):
@@ -185,7 +191,8 @@ def _in_range(name: str, value: Any, low: float, high: float) -> float:
 
 
 def _one_of(name: str, value: Any, choices: dict[str, str]) -> str:
-    if value not in choices:
+    # Checked first: a list or dict can't be looked up in choices and would raise TypeError instead.
+    if not isinstance(value, str) or value not in choices:
         raise InvalidAnswerError(f"Jev's {name} answer {value!r} is not one of {', '.join(choices)}")
     return value
 

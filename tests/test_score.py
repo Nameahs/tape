@@ -153,6 +153,14 @@ class Answering(FakeJev):
     ("direction", "choice", "sideways"),
     ("surprise", "noul", 1.5),
     ("boilerplate", "noul", -0.1),
+    # float() takes a bool as 0 or 1, and a list or dict can't be looked up among the choices.
+    ("materiality", "score", True),
+    ("materiality", "score", False),
+    ("surprise", "noul", True),
+    ("boilerplate", "noul", False),
+    ("event", "choice", ["mna"]),
+    ("event", "choice", {"mna": 1}),
+    ("direction", "choice", ["good"]),
 ], ids=repr)
 def test_score_one_rejects_answers_outside_the_question(conn, question, attr, value):
     with pytest.raises(InvalidAnswerError, match=question):
@@ -238,7 +246,7 @@ def test_score_one_keeps_the_score_when_side_data_is_impossible(conn):
     assert (s.materiality_confidence, s.direction_confidence) == (0.7, 0.8)
 
 
-@pytest.mark.parametrize("value", [1.7, -0.2, float("nan"), float("inf"), "high"])
+@pytest.mark.parametrize("value", [1.7, -0.2, float("nan"), float("inf"), "high", True])
 def test_level_probs_drops_the_list_for_an_impossible_probability(caplog, value):
     answer = type("A", (), {"probabilities": {0: 0.5, 1: value}})()
     with caplog.at_level("WARNING", logger="tape.score"):
@@ -246,7 +254,7 @@ def test_level_probs_drops_the_list_for_an_impossible_probability(caplog, value)
     assert "outside 0..1" in caplog.text
 
 
-@pytest.mark.parametrize("value", [1.7, -0.2, float("nan"), float("-inf"), "sure"])
+@pytest.mark.parametrize("value", [1.7, -0.2, float("nan"), float("-inf"), "sure", True, False])
 def test_confidence_drops_an_impossible_value(caplog, value):
     answer = type("A", (), {"confidence": value})()
     with caplog.at_level("WARNING", logger="tape.score"):
