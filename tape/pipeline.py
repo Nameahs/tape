@@ -28,6 +28,7 @@ from tape.edgar import (
     IndexPageError,
 )
 from tape.edgar import is_outage as is_edgar_outage
+from tape.holidays import is_federal_holiday
 from tape.route import route
 from tape.score import SystemOneClient, is_outage, score_many
 
@@ -70,7 +71,7 @@ class PassStats:
     blocked: bool = False
     # The feed may have moved on past filings we never saw; see feed_gap().
     feed_gap: bool = False
-    # Weekdays a backfill found no daily index for: a market holiday, or filings it could not read.
+    # Weekdays a backfill found no daily index for, federal holidays aside: filings it could not read.
     missing_days: int = 0
     # EDGAR failed to serve some filings and never showed it was up for the others (see _flag_outage),
     # so they were left for a later pass.
@@ -382,11 +383,14 @@ def backfill(conn: sqlite3.Connection, edgar: Edgar, jev: SystemOneClient, setti
             if day.weekday() >= 5:
                 continue
             refs = edgar.daily_8k(day)
-            if refs is None:
-                # Weekends never get here, so this is a holiday or an index that is late or refused. A
-                # holiday's warning is cheap; a real hole in the backfill would otherwise pass unnoticed.
+            if refs is None and is_federal_holiday(day):
+                # EDGAR is closed. Still asked, so an index EDGAR did publish on a holiday is read.
+                log.info("no daily index for %s, a federal holiday", day)
+            elif refs is None:
+                # Weekends and holidays never get here, so this index is late or refused, or EDGAR closed
+                # without notice. Counted, so a real hole in the backfill doesn't pass unnoticed.
                 stats.missing_days += 1
-                log.warning("no daily index for %s; its filings were not read unless it was a market holiday", day)
+                log.warning("no daily index for %s; its filings were not read", day)
             # No outage budget: it keeps a scheduled pass inside its 5-minute interval, and a once-a-day
             # backfill has no such limit. Stopping on a day's few slow documents would leave every later
             # day unread; FETCH_OUTAGE_STOP_AFTER still ends the backfill when EDGAR is really down.

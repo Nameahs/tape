@@ -85,6 +85,37 @@ def test_backfill_does_not_count_a_weekend_or_a_quiet_day(conn, caplog):
     assert "no daily index" not in caplog.text
 
 
+@respx.mock
+def test_backfill_does_not_count_a_federal_holiday(conn, caplog):
+    # Columbus Day: the market is open, EDGAR is closed.
+    holiday = respx.get(IDX.format("20261012")).respond(404)
+    with caplog.at_level("INFO", logger="tape.pipeline"):
+        stats = backfill(conn, Edgar("ua", per_second=1000), FakeJev(), Settings(), days=1, end=date(2026, 10, 13))
+    assert holiday.called
+    assert stats.missing_days == 0 and "missing_days" not in stats.summary()
+    assert _runs(conn)[0]["missing_days"] == 0
+    assert "no daily index for 2026-10-12, a federal holiday" in caplog.text
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+
+@respx.mock
+def test_backfill_counts_good_friday(conn, caplog):
+    # The market is closed on Good Friday but EDGAR is open, so no index is a real hole.
+    respx.get("https://www.sec.gov/Archives/edgar/daily-index/2026/QTR2/form.20260403.idx").respond(404)
+    with caplog.at_level("WARNING", logger="tape.pipeline"):
+        stats = backfill(conn, Edgar("ua", per_second=1000), FakeJev(), Settings(), days=1, end=date(2026, 4, 4))
+    assert stats.missing_days == 1
+    assert "no daily index for 2026-04-03; its filings were not read" in caplog.text
+
+
+@respx.mock
+def test_backfill_reads_an_index_published_on_a_federal_holiday(conn):
+    respx.get(IDX.format("20261111")).respond(200, text=(FIX / "form.idx").read_text())  # Veterans Day
+    _mock_filing(respx)
+    stats = backfill(conn, Edgar("ua", per_second=1000), FakeJev(), Settings(), days=1, end=date(2026, 11, 12))
+    assert stats.scored == 1 and stats.missing_days == 0
+
+
 IDX_1994 = "https://www.sec.gov/Archives/edgar/daily-index/1994/QTR3/form.{}.idx"
 
 
@@ -98,7 +129,7 @@ def test_backfill_never_asks_for_an_index_before_edgar_has_any(conn, caplog):
         stats = backfill(conn, Edgar("ua", per_second=1000), FakeJev(), Settings(), days=7, end=date(1994, 7, 6))
     assert first.called
     assert not any("QTR2" in str(c.request.url) for c in respx.calls)
-    assert stats.missing_days == 1  # only the holiday, not Jun 29 and 30
+    assert stats.missing_days == 0  # Jun 29 and 30 aren't asked for, and Independence Day is a holiday
     assert "skipping 2 earlier days" in caplog.text
 
 
