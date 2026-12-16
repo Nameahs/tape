@@ -318,6 +318,47 @@ def test_compute_outcomes_waits_out_a_session_missing_from_the_download(conn):
     assert got[after_gap.accession_no]["stock_return"] == pytest.approx(45 / 48 - 1)
 
 
+def _three_filings_around_oct_7(conn):
+    for f in (make_filing(1, accepted_at="2026-10-06T17:00:00-04:00"),
+              make_filing(2, accepted_at="2026-10-07T17:00:00-04:00"),
+              make_filing(3, accepted_at="2026-10-08T17:00:00-04:00")):
+        db.upsert_filing(conn, f)
+        db.upsert_score(conn, make_score(f.accession_no))
+
+
+@pytest.mark.parametrize("prices", [MissingSessionPrices(), MarketGapPrices()], ids=["no-row", "no-spy"])
+def test_compute_outcomes_reports_a_session_with_no_market_close(conn, prices):
+    # Oct 7's filing waits on Oct 7's close, Oct 8's on it as the prior close; Oct 9's is clear.
+    _three_filings_around_oct_7(conn)
+    missing: dict[date, int] = {}
+    assert compute_outcomes(conn, prices, today=TODAY, missing=missing) == 1
+    assert missing == {date(2026, 10, 7): 2}
+
+
+def test_compute_outcomes_reports_nothing_for_a_full_download(conn):
+    _three_filings_around_oct_7(conn)
+    missing: dict[date, int] = {}
+    assert compute_outcomes(conn, MissingSessionPrices(healed=True), today=TODAY, missing=missing) == 3
+    assert missing == {}
+
+
+@pytest.mark.parametrize(
+    ("now", "expected"),
+    [
+        (datetime(2026, 10, 7, 12, 0, tzinfo=ET), {}),                    # Oct 7 hasn't settled
+        (datetime(2026, 10, 7, 18, 0, tzinfo=ET), {}),                    # newest settled: Yahoo may be late
+        (datetime(2026, 10, 8, 18, 0, tzinfo=ET), {date(2026, 10, 7): 1}),  # a full session later
+    ],
+)
+def test_compute_outcomes_gives_the_newest_session_time_to_post(conn, now, expected):
+    f = make_filing(1, accepted_at="2026-10-06T17:00:00-04:00")
+    db.upsert_filing(conn, f)
+    db.upsert_score(conn, make_score(f.accession_no))
+    missing: dict[date, int] = {}
+    assert compute_outcomes(conn, MissingSessionPrices(), today=TODAY, now=now, missing=missing) == 0
+    assert missing == expected
+
+
 class GoodFridayPrices:
     def closes(self, tickers, start, end):
         idx = [date(2026, 4, d) for d in (1, 2, 6, 7)]  # no row for Good Friday, Apr 3

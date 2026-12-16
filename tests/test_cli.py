@@ -23,6 +23,7 @@ from tape.cli import (
 )
 from tape.edgar import FEED_URL, EdgarBlockedError
 from tape.evaluate import PRICE_LOOKBACK_DAYS
+from tape.holidays import nyse_sessions
 from tape.lock import pipeline_lock
 from tape.notify import API
 from tests.conftest import make_filing, make_score
@@ -811,7 +812,7 @@ def test_evaluate_passes_lookback_to_compute_outcomes(argv, expected, tmp_path, 
     assert main(["init"]) == 0
     seen = {}
 
-    def fake_compute(conn, prices, lookback_days):
+    def fake_compute(conn, prices, lookback_days, **_kw):
         seen["days"] = lookback_days
         raise _Stop
 
@@ -1793,3 +1794,41 @@ def test_evaluate_prints_how_many_outcomes_it_added(tmp_path, monkeypatch, capsy
     with closing(db.connect(path)) as conn:
         (ar,) = conn.execute("SELECT abnormal_return FROM outcomes").fetchone()
     assert ar == pytest.approx(-0.01)
+
+
+def test_evaluate_names_a_session_with_no_market_close(tmp_path, monkeypatch, capsys):
+    # A filing from a session the download has no row for waits on it, as does none other here.
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    today = datetime.now(ZoneInfo("America/New_York")).date()
+    hole = nyse_sessions(today - timedelta(days=20), today - timedelta(days=10))[-1]
+    f = make_filing(1, accepted_at=f"{hole}T12:00:00-05:00")
+    with closing(db.connect(path)) as conn, conn:
+        db.upsert_filing(conn, f)
+        db.upsert_score(conn, make_score(f.accession_no))
+
+    class HolePrices(_WeekdayPrices):
+        def closes(self, tickers, start, end):
+            return super().closes(tickers, start, end).drop(index=hole)
+
+    monkeypatch.setattr("tape.evaluate.YFinancePrices", HolePrices)
+    assert main(["evaluate", "--out", str(tmp_path / "eval.json")]) == 0
+
+    out = capsys.readouterr().out
+    assert "outcomes added: 0\n" in out
+    assert (f"no market close for {hole} (1 filing waiting); "
+            "if NYSE was closed that day, add it to NYSE_UNSCHEDULED_CLOSURES\n") in out
+
+
+def test_evaluate_prints_no_missing_session_line_for_a_full_download(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    accepted = (datetime.now(ZoneInfo("America/New_York")) - timedelta(days=10)).replace(hour=12)
+    f = make_filing(1, accepted_at=accepted.isoformat(timespec="seconds"))
+    with closing(db.connect(path)) as conn, conn:
+        db.upsert_filing(conn, f)
+        db.upsert_score(conn, make_score(f.accession_no))
+    monkeypatch.setattr("tape.evaluate.YFinancePrices", _WeekdayPrices)
+
+    assert main(["evaluate", "--out", str(tmp_path / "eval.json")]) == 0
+    assert "no market close" not in capsys.readouterr().out

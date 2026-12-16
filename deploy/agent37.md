@@ -56,6 +56,12 @@ If Yahoo is down, `tape evaluate` prints `prices unavailable; no outcomes added`
 outcomes it already has and exits 0, so the dashboard still refreshes and the next night catches up.
 Exit status 2 means a setup problem, such as the `prices` extra not being installed.
 
+A line starting `no market close for` names a trading day the price download has no SPY close for,
+with the filings waiting on it. A partial download clears by itself on a later night. If the line
+keeps coming back and NYSE was in fact closed that day (a national day of mourning, a weather
+closure), add the date to `NYSE_UNSCHEDULED_CLOSURES` in `tape/holidays.py`; otherwise those filings
+drop out of the evaluation once they are older than 30 days.
+
 Most 5-minute runs find nothing pending and end after two commands, so they cost almost no
 agent credit. Jev scoring costs cents per day.
 
