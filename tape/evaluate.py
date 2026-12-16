@@ -22,6 +22,7 @@ import pandas as pd
 
 from tape.config import ConfigError
 from tape.fmt import fmt_metric
+from tape.holidays import nyse_sessions
 
 log = logging.getLogger(__name__)
 
@@ -155,17 +156,20 @@ def compute_outcomes(conn: sqlite3.Connection, prices: PriceSource,
         raise PricesUnavailable(f"{type(e).__name__}: {e}") from e
     if closes.empty or MARKET not in closes.columns:
         raise PricesUnavailable(f"no {MARKET} prices between {first} and {last}")
-    # The calendar is every settled date with any close, not just the ones SPY has: a hole in the
-    # SPY column is a partial download, not a closed market, and dropping that date would map
-    # filings from it to the next day and fold two days' move into the next day's returns.
+    # The calendar is NYSE's scheduled sessions, not the dates the download happens to have: a
+    # session missing from every column, or from SPY's, is a partial download rather than a closed
+    # market, and dropping it would map filings from it to the next day and fold two days' move
+    # into the next day's returns. A date with closes stays too, in case the exchange traded on a
+    # day the calendar doesn't expect.
     has_close = closes.notna().any(axis=1)
-    trading_days = [d for d in closes.index if has_close.at[d] and settled(d, now)]
+    calendar = set(nyse_sessions(first, last)) | {d for d in closes.index if has_close.at[d]}
+    trading_days = sorted(d for d in calendar if settled(d, now))
     if not trading_days:
         return 0
     # No filling: a missing prior close must leave the return NaN rather than fold several days'
     # move into one (pandas 2.x pads by default, pandas 3 doesn't). That holds for SPY too, so a
     # filing whose event day or prior day lacks a market close waits for a run with full data.
-    returns = closes.loc[trading_days].pct_change(fill_method=None)
+    returns = closes.reindex(trading_days).pct_change(fill_method=None)
 
     written = 0
     for r in rows:

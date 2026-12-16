@@ -2,7 +2,7 @@ from datetime import date, timedelta
 
 import pytest
 
-from tape.holidays import is_federal_holiday
+from tape.holidays import is_federal_holiday, is_nyse_session, nyse_sessions
 
 # OPM's published federal holiday schedule for 2026, observed dates.
 HOLIDAYS_2026 = [
@@ -48,3 +48,62 @@ def test_observance_rules(day):
 ])
 def test_ordinary_days(day):
     assert not is_federal_holiday(day)
+
+
+# NYSE's published 2026 and 2027 full-day closures.
+NYSE_HOLIDAYS_2026_2027 = [
+    date(2026, 1, 1), date(2026, 1, 19), date(2026, 2, 16),
+    date(2026, 4, 3),  # Good Friday
+    date(2026, 5, 25), date(2026, 6, 19),
+    date(2026, 7, 3),  # Independence Day on a Saturday, observed Friday
+    date(2026, 9, 7), date(2026, 11, 26), date(2026, 12, 25),
+    date(2027, 1, 1), date(2027, 1, 18), date(2027, 2, 15),
+    date(2027, 3, 26),  # Good Friday in March
+    date(2027, 5, 31),
+    date(2027, 6, 18),  # Juneteenth on a Saturday, observed Friday
+    date(2027, 7, 5),  # Independence Day on a Sunday, observed Monday
+    date(2027, 9, 6), date(2027, 11, 25),
+    date(2027, 12, 24),  # Christmas on a Saturday, observed Friday
+]
+
+
+def test_nyse_sessions_match_the_published_2026_and_2027_schedules():
+    start, end = date(2026, 1, 1), date(2027, 12, 31)
+    weekdays = [start + timedelta(days=i) for i in range((end - start).days + 1)]
+    weekdays = [d for d in weekdays if d.weekday() < 5]
+    closed = [d for d in weekdays if d not in nyse_sessions(start, end)]
+    assert closed == NYSE_HOLIDAYS_2026_2027
+
+
+@pytest.mark.parametrize(("day", "trades"), [
+    (date(2027, 12, 31), True),  # New Year's Day 2028 is a Saturday: NYSE stays open the Friday before
+    (date(2023, 1, 2), False),  # New Year's Day on a Sunday: closed Monday
+    (date(2021, 6, 18), True),  # Juneteenth wasn't an NYSE holiday until 2022
+    (date(2022, 6, 20), False),  # the first NYSE Juneteenth, a Sunday, observed Monday
+    (date(2024, 3, 29), False),  # Good Friday
+    (date(2026, 10, 12), True),  # Columbus Day: EDGAR is closed, the market trades
+    (date(2026, 11, 11), True),  # Veterans Day
+    (date(2025, 1, 9), False),  # national day of mourning, unscheduled
+    (date(2018, 12, 5), False),
+    (date(2026, 10, 10), False),  # Saturday
+])
+def test_nyse_session_rules(day, trades):
+    assert is_nyse_session(day) is trades
+
+
+def test_nyse_sessions_includes_both_ends():
+    assert nyse_sessions(date(2026, 10, 5), date(2026, 10, 12)) == [
+        date(2026, 10, d) for d in (5, 6, 7, 8, 9, 12)
+    ]
+    assert nyse_sessions(date(2026, 10, 10), date(2026, 10, 11)) == []
+
+
+@pytest.mark.parametrize("good_friday", [
+    date(2008, 3, 21),  # an early Easter (Mar 23)
+    date(2019, 4, 19),
+    date(2025, 4, 18),
+    date(2038, 4, 23),  # the latest possible Easter (Apr 25)
+])
+def test_nyse_closes_on_good_friday(good_friday):
+    assert not is_nyse_session(good_friday)
+    assert is_nyse_session(good_friday - timedelta(days=1))

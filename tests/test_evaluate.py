@@ -286,6 +286,58 @@ def test_compute_outcomes_waits_out_a_hole_in_the_market_column(conn):
     assert got[after_gap.accession_no]["market_return"] == pytest.approx(102 / 101 - 1)
 
 
+class MissingSessionPrices:
+    """A partial download with no row at all for Oct 7, a normal trading day."""
+
+    def __init__(self, healed: bool = False):
+        self.healed = healed
+
+    def closes(self, tickers, start, end):
+        frame = pd.DataFrame({t: FULL_MARKET[t] for t in tickers if t in FULL_MARKET}, index=DAYS)
+        return frame if self.healed else frame.drop(index=date(2026, 10, 7))
+
+
+def test_compute_outcomes_waits_out_a_session_missing_from_the_download(conn):
+    # Nothing in the frame says Oct 7 traded, but NYSE's calendar does: a filing from after Oct 6's
+    # close still lands on Oct 7, and Oct 8's return isn't taken from Oct 6's close.
+    on_gap = make_filing(1, accepted_at="2026-10-06T17:00:00-04:00")
+    after_gap = make_filing(2, accepted_at="2026-10-07T17:00:00-04:00")
+    clear = make_filing(3, accepted_at="2026-10-08T17:00:00-04:00")
+    for f in (on_gap, after_gap, clear):
+        db.upsert_filing(conn, f)
+        db.upsert_score(conn, make_score(f.accession_no))
+    assert compute_outcomes(conn, MissingSessionPrices(), today=TODAY) == 1
+    rows = conn.execute("SELECT accession_no, event_day FROM outcomes").fetchall()
+    assert [(r["accession_no"], r["event_day"]) for r in rows] == [(clear.accession_no, "2026-10-09")]
+
+    assert compute_outcomes(conn, MissingSessionPrices(healed=True), today=TODAY) == 2
+    got = {r["accession_no"]: r for r in conn.execute("SELECT * FROM outcomes")}
+    assert got[on_gap.accession_no]["event_day"] == "2026-10-07"
+    assert got[on_gap.accession_no]["abnormal_return"] == pytest.approx(-0.05)
+    assert got[after_gap.accession_no]["event_day"] == "2026-10-08"
+    assert got[after_gap.accession_no]["stock_return"] == pytest.approx(45 / 48 - 1)
+
+
+class GoodFridayPrices:
+    def closes(self, tickers, start, end):
+        idx = [date(2026, 4, d) for d in (1, 2, 6, 7)]  # no row for Good Friday, Apr 3
+        data = {"SPY": [100, 100, 102, 102], "EXMP": [50, 50, 55, 55]}
+        return pd.DataFrame({t: data[t] for t in tickers if t in data}, index=idx)
+
+
+def test_compute_outcomes_prices_across_a_market_holiday(conn):
+    # Good Friday has no row because NYSE is closed, not because the download is short: a filing
+    # from that day is priced on Monday against Thursday's close.
+    f = make_filing(1, accepted_at="2026-04-03T11:00:00-04:00")
+    db.upsert_filing(conn, f)
+    db.upsert_score(conn, make_score(f.accession_no))
+    assert compute_outcomes(conn, GoodFridayPrices(), today=date(2026, 4, 10)) == 1
+    row = conn.execute("SELECT * FROM outcomes").fetchone()
+    assert row["event_day"] == "2026-04-06"
+    assert row["stock_return"] == pytest.approx(0.10)
+    assert row["abnormal_return"] == pytest.approx(0.08)
+
+
 def _frame(signal: float, n: int = 400, seed: int = 1) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
     score = rng.uniform(1, 5, n)
