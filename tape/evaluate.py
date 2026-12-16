@@ -155,11 +155,16 @@ def compute_outcomes(conn: sqlite3.Connection, prices: PriceSource,
         raise PricesUnavailable(f"{type(e).__name__}: {e}") from e
     if closes.empty or MARKET not in closes.columns:
         raise PricesUnavailable(f"no {MARKET} prices between {first} and {last}")
-    trading_days = [d for d in closes.index if pd.notna(closes.at[d, MARKET]) and settled(d, now)]
+    # The calendar is every settled date with any close, not just the ones SPY has: a hole in the
+    # SPY column is a partial download, not a closed market, and dropping that date would map
+    # filings from it to the next day and fold two days' move into the next day's returns.
+    has_close = closes.notna().any(axis=1)
+    trading_days = [d for d in closes.index if has_close.at[d] and settled(d, now)]
     if not trading_days:
         return 0
     # No filling: a missing prior close must leave the return NaN rather than fold several days'
-    # move into one (pandas 2.x pads by default, pandas 3 doesn't).
+    # move into one (pandas 2.x pads by default, pandas 3 doesn't). That holds for SPY too, so a
+    # filing whose event day or prior day lacks a market close waits for a run with full data.
     returns = closes.loc[trading_days].pct_change(fill_method=None)
 
     written = 0
