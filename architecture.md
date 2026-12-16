@@ -97,7 +97,7 @@ The test: do higher Jev materiality scores line up with bigger next-day stock mo
 **Method.**
 
 1. **Backfill.** Pull the last 3 months of 8-Ks for listed companies and score them all.
-2. **Event day.** The trading day the market first saw the filing (`accepted_at` before 4:00 pm ET on a trading day = same day, otherwise the next trading day). On NYSE's early-close days (the day after Thanksgiving, and Dec 24 and Jul 3 when they fall Monday to Thursday) the close is 1:00 pm, so a filing after it counts toward the next trading day.
+2. **Event day.** The trading day the market first saw the filing (`accepted_at` before 4:00 pm ET on a trading day = same day, otherwise the next trading day). On NYSE's early-close days (the day after Thanksgiving, and Dec 24 and Jul 3 when they fall Monday to Thursday) the close is 1:00 pm, so a filing after it counts toward the next trading day. Trading days come from NYSE's holiday schedule (plus past unscheduled closures), not from the price download, so a session the download is missing leaves its filings and the next day's unpriced until a later run fills it in, rather than folding two days into one.
 3. **Move.** Abnormal return = stock return minus S&P 500 return (SPY) on the event day. Use the absolute value, since a big drop matters as much as a big jump. For the mean-based metrics (score buckets, gap ratio and its interval, lifts) it is capped at the 99th percentile of the evaluated sample, so one extreme move can't set a group's average on its own; the report says how many filings were capped.
 4. **Compare groups.** Average absolute abnormal return by materiality score, 1 through 5.
 
