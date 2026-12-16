@@ -130,11 +130,17 @@ def settled(day: date, now: datetime) -> bool:
 
 def compute_outcomes(conn: sqlite3.Connection, prices: PriceSource,
                      lookback_days: int = PRICE_LOOKBACK_DAYS, today: date | None = None,
-                     now: datetime | None = None) -> int:
+                     now: datetime | None = None, missing: dict[date, int] | None = None) -> int:
     """Price scored filings accepted in the last `lookback_days` that have no outcome yet.
 
     A filing whose event day hasn't settled yet is left for a later run: an outcome is never
     revisited once written, so an intraday return stored now would stay wrong for good.
+
+    If `missing` is given, it is filled with the sessions that have no market close and the number
+    of filings each one keeps from being priced (on the session itself or the one after). The newest
+    settled session is left out: Yahoo often posts a day's bar late, and that hole fills by itself.
+    A session that stays in this map is a partial download that won't heal, or an unscheduled
+    closure NYSE_UNSCHEDULED_CLOSURES doesn't list yet.
 
     Raises PricesUnavailable if the source fails or has no market prices for the window. The
     window always spans trading days, so that means an outage rather than a quiet stretch.
@@ -169,7 +175,8 @@ def compute_outcomes(conn: sqlite3.Connection, prices: PriceSource,
     # No filling: a missing prior close must leave the return NaN rather than fold several days'
     # move into one (pandas 2.x pads by default, pandas 3 doesn't). That holds for SPY too, so a
     # filing whose event day or prior day lacks a market close waits for a run with full data.
-    returns = closes.reindex(trading_days).pct_change(fill_method=None)
+    aligned = closes.reindex(trading_days)
+    returns = aligned.pct_change(fill_method=None)
 
     written = 0
     for r in rows:
@@ -177,6 +184,11 @@ def compute_outcomes(conn: sqlite3.Connection, prices: PriceSource,
         if day is None or day == trading_days[0] or r["ticker"] not in returns.columns:
             continue  # no next-day price yet, or no prior close to compare to
         stock, market = returns.at[day, r["ticker"]], returns.at[day, MARKET]
+        if pd.isna(market) and missing is not None:
+            prior = trading_days[bisect_left(trading_days, day) - 1]
+            for d in (prior, day):
+                if d < trading_days[-1] and pd.isna(aligned.at[d, MARKET]):
+                    missing[d] = missing.get(d, 0) + 1
         if pd.isna(stock) or pd.isna(market):
             continue
         ar = float(stock - market)
