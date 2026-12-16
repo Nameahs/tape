@@ -8,7 +8,7 @@ import logging
 import os
 import re
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -377,8 +377,10 @@ def cmd_evaluate(args, settings, conn) -> int:
     )
 
     if not args.skip_prices:
+        missing: dict[date, int] = {}
         try:
-            added = compute_outcomes(conn, YFinancePrices(), lookback_days=args.days or PRICE_LOOKBACK_DAYS)
+            added = compute_outcomes(conn, YFinancePrices(), lookback_days=args.days or PRICE_LOOKBACK_DAYS,
+                                     missing=missing)
         except PricesUnavailable as e:
             # Unpriced filings stay eligible for later runs, so carry on with what's stored: a Yahoo
             # outage shouldn't also stop the report and the `&& tape dashboard` that follows.
@@ -386,6 +388,11 @@ def cmd_evaluate(args, settings, conn) -> int:
             print("prices unavailable; no outcomes added")
         else:
             print(f"outcomes added: {added}")
+            # A session with no market close never heals if NYSE was in fact shut, and its filings
+            # would age out of the lookback unpriced without anyone hearing about it.
+            for day, waiting in sorted(missing.items()):
+                print(f"no market close for {day} ({waiting} {'filing' if waiting == 1 else 'filings'} waiting); "
+                      "if NYSE was closed that day, add it to NYSE_UNSCHEDULED_CLOSURES")
     try:
         report = evaluate(load_frame(conn))
     except NotEnoughOutcomes as e:
