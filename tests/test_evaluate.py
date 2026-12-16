@@ -241,28 +241,49 @@ def test_compute_outcomes_skips_a_day_after_a_missing_close(conn):
     assert compute_outcomes(conn, GappyPrices(), today=TODAY) == 0
 
 
+FULL_MARKET = {
+    "SPY": [100, 100, 101, 102, 102, 103],
+    "EXMP": [50, 50, 48, 45, 45, 45],
+}
+
+
 class MarketGapPrices:
+    """A partial download: SPY has no close on Oct 7 though EXMP traded that day."""
+
+    def __init__(self, healed: bool = False):
+        self.healed = healed
+
     def closes(self, tickers, start, end):
-        data = {
-            "SPY": [100, 100, np.nan, 102, 102, 102],  # no market close on Oct 7
-            "EXMP": [50, 50, 48, 45, 45, 45],
-        }
+        data = {t: list(v) for t, v in FULL_MARKET.items()}
+        if not self.healed:
+            data["SPY"][2] = np.nan
         return pd.DataFrame({t: data[t] for t in tickers if t in data}, index=DAYS)
 
 
-def test_compute_outcomes_treats_a_missing_market_close_as_a_closed_day(conn):
-    # Without SPY there's no market return to subtract, so Oct 7 drops out of the calendar: the
-    # filing lands on Oct 8 and both returns run from Oct 6's close, over the same two days.
-    # EXMP's own Oct 7 close is not used, so the stock and market legs stay aligned.
-    f = make_filing(1, accepted_at="2026-10-06T17:00:00-04:00")
-    db.upsert_filing(conn, f)
-    db.upsert_score(conn, make_score(f.accession_no))
+def test_compute_outcomes_waits_out_a_hole_in_the_market_column(conn):
+    # Oct 7 still traded, so it stays on the calendar: a filing from after Oct 6's close lands on
+    # Oct 7 rather than Oct 8, and neither it nor Oct 8's filing gets a two-day move folded into
+    # one. Both wait; Oct 9's filing, clear of the hole, is priced as usual.
+    on_gap = make_filing(1, accepted_at="2026-10-06T17:00:00-04:00")
+    after_gap = make_filing(2, accepted_at="2026-10-07T17:00:00-04:00")
+    clear = make_filing(3, accepted_at="2026-10-08T17:00:00-04:00")
+    for f in (on_gap, after_gap, clear):
+        db.upsert_filing(conn, f)
+        db.upsert_score(conn, make_score(f.accession_no))
     assert compute_outcomes(conn, MarketGapPrices(), today=TODAY) == 1
-    row = conn.execute("SELECT * FROM outcomes").fetchone()
-    assert row["event_day"] == "2026-10-08"
-    assert row["stock_return"] == pytest.approx(-0.10)
-    assert row["market_return"] == pytest.approx(0.02)
-    assert row["abnormal_return"] == pytest.approx(-0.12)
+    rows = conn.execute("SELECT accession_no, event_day FROM outcomes").fetchall()
+    assert [(r["accession_no"], r["event_day"]) for r in rows] == [(clear.accession_no, "2026-10-09")]
+
+    # A later run with the full download prices the waiting filings on their own days.
+    assert compute_outcomes(conn, MarketGapPrices(healed=True), today=TODAY) == 2
+    got = {r["accession_no"]: r for r in conn.execute("SELECT * FROM outcomes")}
+    assert got[on_gap.accession_no]["event_day"] == "2026-10-07"
+    assert got[on_gap.accession_no]["stock_return"] == pytest.approx(-0.04)
+    assert got[on_gap.accession_no]["market_return"] == pytest.approx(0.01)
+    assert got[on_gap.accession_no]["abnormal_return"] == pytest.approx(-0.05)
+    assert got[after_gap.accession_no]["event_day"] == "2026-10-08"
+    assert got[after_gap.accession_no]["stock_return"] == pytest.approx(45 / 48 - 1)
+    assert got[after_gap.accession_no]["market_return"] == pytest.approx(102 / 101 - 1)
 
 
 def _frame(signal: float, n: int = 400, seed: int = 1) -> pd.DataFrame:
