@@ -62,6 +62,11 @@ keeps coming back and NYSE was in fact closed that day (a national day of mourni
 closure), add the date to `NYSE_UNSCHEDULED_CLOSURES` in `tape/holidays.py`; otherwise those filings
 drop out of the evaluation once they are older than 30 days.
 
+A line starting `Yahoo had no prices for` lists tickers the download returned nothing for, usually
+preferreds, warrants, units or delisted names that Yahoo doesn't carry. It is expected on a normal
+night and needs no action: those filings are counted as not priced in the report and stop being
+retried after 30 days.
+
 Most 5-minute runs find nothing pending and end after two commands, so they cost almost no
 agent credit. Jev scoring costs cents per day.
 

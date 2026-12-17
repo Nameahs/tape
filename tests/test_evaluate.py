@@ -336,6 +336,35 @@ def test_compute_outcomes_reports_a_session_with_no_market_close(conn, prices):
     assert missing == {date(2026, 10, 7): 2}
 
 
+class PartlyCarriedPrices:
+    """Yahoo has EXMP, nothing for ABC-PA, and an all-NaN column for XYZ-WS."""
+
+    def closes(self, tickers, start, end):
+        frame = FakePrices().closes(tickers, start, end)
+        if "XYZ-WS" in tickers:
+            frame["XYZ-WS"] = float("nan")
+        return frame
+
+
+def test_compute_outcomes_names_tickers_with_no_prices(conn):
+    for n, ticker in ((1, "EXMP"), (2, "ABC-PA"), (3, "XYZ-WS")):
+        f = make_filing(n, ticker=ticker, accepted_at="2026-10-06T16:30:00-04:00")
+        db.upsert_filing(conn, f)
+        db.upsert_score(conn, make_score(f.accession_no))
+    no_prices: list[str] = []
+    assert compute_outcomes(conn, PartlyCarriedPrices(), today=TODAY, no_prices=no_prices) == 1
+    assert no_prices == ["ABC-PA", "XYZ-WS"]
+
+
+def test_compute_outcomes_names_no_tickers_for_a_full_download(conn):
+    f = make_filing(1, accepted_at="2026-10-06T16:30:00-04:00")
+    db.upsert_filing(conn, f)
+    db.upsert_score(conn, make_score(f.accession_no))
+    no_prices: list[str] = []
+    assert compute_outcomes(conn, FakePrices(), today=TODAY, no_prices=no_prices) == 1
+    assert no_prices == []
+
+
 def test_compute_outcomes_reports_nothing_for_a_full_download(conn):
     _three_filings_around_oct_7(conn)
     missing: dict[date, int] = {}

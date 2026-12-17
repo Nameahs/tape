@@ -379,9 +379,10 @@ def cmd_evaluate(args, settings, conn) -> int:
 
     if not args.skip_prices:
         missing: dict[date, int] = {}
+        no_prices: list[str] = []
         try:
             added = compute_outcomes(conn, YFinancePrices(), lookback_days=args.days or PRICE_LOOKBACK_DAYS,
-                                     missing=missing)
+                                     missing=missing, no_prices=no_prices)
         except PricesUnavailable as e:
             # Unpriced filings stay eligible for later runs, so carry on with what's stored: a Yahoo
             # outage shouldn't also stop the report and the `&& tape dashboard` that follows.
@@ -389,6 +390,8 @@ def cmd_evaluate(args, settings, conn) -> int:
             print("prices unavailable; no outcomes added")
         else:
             print(f"outcomes added: {added}")
+            if no_prices:
+                print(_no_prices_text(no_prices))
             # A session with no market close never heals if NYSE was in fact shut, and its filings
             # would age out of the lookback unpriced without anyone hearing about it.
             for day, waiting in sorted(missing.items()):
@@ -410,6 +413,14 @@ def cmd_evaluate(args, settings, conn) -> int:
         # Outcomes added above are already stored; only the report file is missing.
         return _write_failed(args.out, e)
     return 0
+
+
+def _no_prices_text(tickers: list[str], shown: int = 10) -> str:
+    """One line naming the tickers Yahoo returned nothing for, in place of yfinance's per-ticker errors."""
+    names = ", ".join(tickers[:shown])
+    if len(tickers) > shown:
+        names += f" and {len(tickers) - shown} more"
+    return f"Yahoo had no prices for {len(tickers)} {'ticker' if len(tickers) == 1 else 'tickers'}: {names}"
 
 
 def cmd_dashboard(args, settings, conn) -> int:
@@ -563,8 +574,8 @@ def main(argv: list[str] | None = None) -> int:
     # At INFO httpx logs every request URL, and the Telegram token is part of the URL.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     # yfinance logs an ERROR for every ticker Yahoo doesn't carry, and an unpriceable filing is retried
-    # nightly for PRICE_LOOKBACK_DAYS. The report already counts the filings that went unpriced, and a
-    # failed download still reaches the log as PricesUnavailable.
+    # nightly for PRICE_LOOKBACK_DAYS. tape evaluate names those tickers in one line instead, and
+    # a failed download still reaches the log as PricesUnavailable.
     logging.getLogger("yfinance").setLevel(logging.CRITICAL)
     try:
         settings = Settings.from_env()
