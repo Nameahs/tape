@@ -230,9 +230,9 @@ def _coverage_note(report: dict) -> str:
     """How many scored filings the evaluation left out for lack of prices; empty in older reports."""
     parts = []
     unpriced, no_ticker = report.get("unpriced"), report.get("no_ticker")
-    if _is_number(unpriced) and unpriced > 0:
+    if isinstance(unpriced, (int, float)) and _is_number(unpriced) and unpriced > 0:
         parts.append(f"{unpriced:,.0f} scored filing{'s' if unpriced != 1 else ''} not priced")
-    if _is_number(no_ticker) and no_ticker > 0:
+    if isinstance(no_ticker, (int, float)) and _is_number(no_ticker) and no_ticker > 0:
         parts.append(f"{no_ticker:,.0f} with no ticker")
     return f" ({', '.join(parts)})" if parts else ""
 
