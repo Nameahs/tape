@@ -140,7 +140,8 @@ def settled(day: date, now: datetime) -> bool:
 
 def compute_outcomes(conn: sqlite3.Connection, prices: PriceSource,
                      lookback_days: int = PRICE_LOOKBACK_DAYS, today: date | None = None,
-                     now: datetime | None = None, missing: dict[date, int] | None = None) -> int:
+                     now: datetime | None = None, missing: dict[date, int] | None = None,
+                     no_prices: list[str] | None = None) -> int:
     """Price scored filings accepted in the last `lookback_days` that have no outcome yet.
 
     A filing whose event day hasn't settled yet is left for a later run: an outcome is never
@@ -151,6 +152,10 @@ def compute_outcomes(conn: sqlite3.Connection, prices: PriceSource,
     settled session is left out: Yahoo often posts a day's bar late, and that hole fills by itself.
     A session that stays in this map is a partial download that won't heal, or an unscheduled
     closure NYSE_UNSCHEDULED_CLOSURES doesn't list yet.
+
+    If `no_prices` is given, it is extended with the filing tickers the download had no close at all
+    for (no column, or only NaN): usually ones Yahoo doesn't carry, such as preferreds, warrants,
+    units and delisted names. Their filings stay unpriced until they age out of the lookback.
 
     Raises PricesUnavailable if the source fails or has no market prices for the window. The
     window always spans trading days, so that means an outage rather than a quiet stretch.
@@ -172,6 +177,9 @@ def compute_outcomes(conn: sqlite3.Connection, prices: PriceSource,
         raise PricesUnavailable(f"{type(e).__name__}: {e}") from e
     if closes.empty or MARKET not in closes.columns:
         raise PricesUnavailable(f"no {MARKET} prices between {first} and {last}")
+    if no_prices is not None:
+        priced = set(closes.columns[closes.notna().any(axis=0)])
+        no_prices.extend(t for t in tickers if t != MARKET and t not in priced)
     # The calendar is NYSE's scheduled sessions, not the dates the download happens to have: a
     # session missing from every column, or from SPY's, is a partial download rather than a closed
     # market, and dropping it would map filings from it to the next day and fold two days' move

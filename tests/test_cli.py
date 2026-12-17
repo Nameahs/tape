@@ -17,6 +17,7 @@ from tape.cli import (
     EXIT_TEMPFAIL,
     MAX_WINDOW_DAYS,
     MAX_WINDOW_HOURS,
+    _no_prices_text,
     format_digest,
     format_reroute,
     main,
@@ -1853,3 +1854,44 @@ def test_evaluate_prints_no_missing_session_line_for_a_full_download(tmp_path, m
 
     assert main(["evaluate", "--out", str(tmp_path / "eval.json")]) == 0
     assert "no market close" not in capsys.readouterr().out
+
+
+class _NoisyPrices:
+    """Logs the way yfinance does for a ticker Yahoo doesn't carry, then returns what it has."""
+
+    def closes(self, tickers, start, end):
+        logging.getLogger("yfinance").error("1 Failed download: ['EXMP']: YFTzMissingError('possibly delisted')")
+        return pd.DataFrame({"SPY": [400.0, 404.0]}, index=[date(2026, 10, 5), date(2026, 10, 6)])
+
+
+def test_evaluate_keeps_yfinance_per_ticker_errors_out_of_the_log(tmp_path, monkeypatch, capsys, caplog):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    _seed(path)
+    monkeypatch.setattr("tape.evaluate.YFinancePrices", _NoisyPrices)
+
+    with caplog.at_level(logging.WARNING):
+        assert main(["evaluate", "--out", str(tmp_path / "eval.json")]) == 0
+
+    assert not [r for r in caplog.records if r.name == "yfinance"]
+    assert "Yahoo had no prices for 1 ticker: EXMP" in capsys.readouterr().out
+
+
+def test_evaluate_prints_no_ticker_summary_when_every_ticker_priced(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    _seed(path)
+
+    class _FullPrices:
+        def closes(self, tickers, start, end):
+            return pd.DataFrame({t: [100.0, 101.0] for t in tickers}, index=[date(2026, 10, 5), date(2026, 10, 6)])
+
+    monkeypatch.setattr("tape.evaluate.YFinancePrices", _FullPrices)
+    assert main(["evaluate", "--out", str(tmp_path / "eval.json")]) == 0
+    assert "Yahoo had no prices" not in capsys.readouterr().out
+
+
+def test_no_prices_text_caps_the_list():
+    tickers = [f"T{i:02d}" for i in range(13)]
+    assert _no_prices_text(tickers) == (
+        "Yahoo had no prices for 13 tickers: T00, T01, T02, T03, T04, T05, T06, T07, T08, T09 and 3 more")
