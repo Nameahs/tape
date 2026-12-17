@@ -789,6 +789,27 @@ def test_evaluate_report_write_failure_keeps_outcomes_and_says_so(tmp_path, monk
     assert "Filings evaluated: 25" in captured.out  # the report still reaches the job log
 
 
+def test_evaluate_says_how_many_scored_filings_were_never_priced(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    _seed_outcomes(path)
+    conn = db.connect(path)
+    # Old enough to price whenever the test runs; one ticker Yahoo doesn't carry, one with none.
+    for n, ticker in ((900, "ABC-PA"), (901, None)):
+        f = make_filing(n, ticker=ticker, accepted_at="2026-10-01T10:00:00-04:00")
+        db.upsert_filing(conn, f)
+        db.upsert_score(conn, make_score(f.accession_no))
+    conn.commit()
+    conn.close()
+    out = tmp_path / "eval.json"
+
+    assert main(["evaluate", "--skip-prices", "--out", str(out)]) == 0
+
+    assert "Filings evaluated: 25 (1 scored filing not priced, 1 with no ticker)" in capsys.readouterr().out
+    report = json.loads(out.read_text())
+    assert (report["unpriced"], report["no_ticker"]) == (1, 1)
+
+
 def test_evaluate_without_yfinance_is_a_configuration_error(tmp_path, monkeypatch, capsys):
     path = tmp_path / "t.db"
     monkeypatch.setenv("TAPE_DB_PATH", str(path))

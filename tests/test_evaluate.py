@@ -20,6 +20,7 @@ from tape.evaluate import (
     event_day,
     format_report,
     market_close,
+    not_priced,
     rule_flag,
     spearman,
     winsorize,
@@ -379,6 +380,55 @@ def test_compute_outcomes_prices_across_a_market_holiday(conn):
     assert row["abnormal_return"] == pytest.approx(0.08)
 
 
+def _scored(conn, n, **kw):
+    f = make_filing(n, **kw)
+    db.upsert_filing(conn, f)
+    db.upsert_score(conn, make_score(f.accession_no))
+    return f
+
+
+# Thursday Oct 15, evening: Oct 15 is the newest settled session and Oct 14 the one before it.
+NOT_PRICED_NOW = datetime(2026, 10, 15, 20, tzinfo=ET)
+
+
+def test_not_priced_counts_an_old_filing_yahoo_never_priced(conn):
+    _scored(conn, 1, ticker="ABC-PA", accepted_at="2026-10-06T10:00:00-04:00")
+    assert compute_outcomes(conn, FakePrices(), now=NOT_PRICED_NOW) == 0  # no ABC-PA column
+    assert not_priced(conn, now=NOT_PRICED_NOW) == (1, 0)
+
+
+def test_not_priced_leaves_out_priced_and_unscored_filings(conn):
+    _scored(conn, 1, accepted_at="2026-10-06T16:30:00-04:00")
+    assert compute_outcomes(conn, FakePrices(), now=NOT_PRICED_NOW) == 1
+    db.upsert_filing(conn, make_filing(2, ticker="ABC-PA", accepted_at="2026-10-06T10:00:00-04:00"))  # no score
+    assert not_priced(conn, now=NOT_PRICED_NOW) == (0, 0)
+
+
+def test_not_priced_counts_a_filing_that_aged_out_of_the_lookback(conn):
+    _scored(conn, 1, ticker="GONE", accepted_at="2026-08-03T10:00:00-04:00")
+    assert not_priced(conn, now=NOT_PRICED_NOW) == (1, 0)
+
+
+def test_not_priced_counts_filings_with_no_ticker(conn):
+    _scored(conn, 1, ticker=None, accepted_at="2026-10-06T10:00:00-04:00")
+    _scored(conn, 2, ticker=None, accepted_at="2026-10-07T10:00:00-04:00")
+    assert not_priced(conn, now=NOT_PRICED_NOW) == (0, 2)
+
+
+@pytest.mark.parametrize(
+    ("accepted", "counted"),
+    [
+        ("2026-10-13T17:00:00-04:00", True),   # -> Oct 14, the session before the newest
+        ("2026-10-14T15:59:00-04:00", True),
+        ("2026-10-14T16:00:00-04:00", False),  # -> Oct 15, the newest session: Yahoo may not have posted it
+        ("2026-10-15T10:00:00-04:00", False),
+    ],
+)
+def test_not_priced_waits_until_a_filing_could_have_been_priced(conn, accepted, counted):
+    _scored(conn, 1, ticker="ABC-PA", accepted_at=accepted)
+    assert not_priced(conn, now=NOT_PRICED_NOW) == (int(counted), 0)
+
+
 def _frame(signal: float, n: int = 400, seed: int = 1) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
     score = rng.uniform(1, 5, n)
@@ -700,3 +750,14 @@ THANKSGIVING_WEEK = [date(2026, 11, d) for d in (25, 27, 30)]
 )
 def test_event_day_on_an_early_close(accepted, expected):
     assert event_day(accepted, THANKSGIVING_WEEK) == expected
+
+
+def test_format_report_says_how_many_scored_filings_were_never_priced():
+    r = replace(evaluate(_frame(signal=1.0, n=100)), unpriced=38, no_ticker=21)
+    assert "Filings evaluated: 100 (38 scored filings not priced, 21 with no ticker)" in format_report(r)
+    one = replace(r, unpriced=1, no_ticker=0)
+    assert "Filings evaluated: 100 (1 scored filing not priced)\n" in format_report(one)
+
+
+def test_format_report_with_every_filing_priced_adds_nothing():
+    assert "Filings evaluated: 100\n" in format_report(evaluate(_frame(signal=1.0, n=100)))
