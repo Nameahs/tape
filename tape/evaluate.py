@@ -57,6 +57,16 @@ WHERE julianday(f.accepted_at) >= julianday(?) AND o.accession_no IS NULL AND f.
 """
 
 
+# Scored filings with no outcome, accepted before an instant, split by whether they have a ticker.
+# Read over the whole history: a filing that aged out of PRICE_LOOKBACK_DAYS unpriced is still
+# missing from the evaluation, and that's the case worth counting.
+NOT_PRICED_SQL = """
+SELECT COALESCE(SUM(f.ticker IS NOT NULL), 0) AS unpriced, COALESCE(SUM(f.ticker IS NULL), 0) AS no_ticker
+FROM filings f JOIN scores s USING (accession_no) LEFT JOIN outcomes o USING (accession_no)
+WHERE o.accession_no IS NULL AND julianday(f.accepted_at) < julianday(?)
+"""
+
+
 class NotEnoughOutcomes(ValueError):
     """Too few filings have next-day prices to evaluate yet; normal for the first weeks after deploy."""
 
@@ -201,6 +211,24 @@ def compute_outcomes(conn: sqlite3.Connection, prices: PriceSource,
     return written
 
 
+def not_priced(conn: sqlite3.Connection, now: datetime | None = None) -> tuple[int, int]:
+    """Scored filings that should have an outcome by now and don't: (with a ticker, without one).
+
+    A filing counts once it was accepted before the second-newest settled session's close, so its
+    event day is at latest that session and both closes it needs have settled. The newest settled
+    session is left out because Yahoo often posts a day's bar late. Filings with a ticker missing
+    here are usually ones Yahoo doesn't carry (preferreds, warrants, units, delisted names); the
+    ones without a ticker are never priced at all.
+    """
+    now = (now or datetime.now(ET)).astimezone(ET)
+    sessions = [d for d in nyse_sessions(now.date() - timedelta(days=14), now.date()) if settled(d, now)]
+    if len(sessions) < 2:
+        return 0, 0
+    cutoff = datetime.combine(sessions[-2], market_close(sessions[-2]), ET).isoformat()
+    row = conn.execute(NOT_PRICED_SQL, (cutoff,)).fetchone()
+    return int(row["unpriced"]), int(row["no_ticker"])
+
+
 def load_frame(conn: sqlite3.Connection) -> pd.DataFrame:
     return pd.read_sql_query(
         """
@@ -259,6 +287,10 @@ class Report:
     # Cap applied to |abnormal return| before the mean-based metrics, and how many filings it cut down.
     abs_ar_cap: float = float("nan")
     capped: int = 0
+    # Scored filings old enough to price that have no outcome (see not_priced), with and without a
+    # ticker. Left out of every metric above, so a large share means they describe a skewed subset.
+    unpriced: int = 0
+    no_ticker: int = 0
 
     def to_json(self) -> str:
         # Undefined metrics (no rule flags, all scores tied, ...) are NaN in memory. Bare NaN tokens
@@ -412,7 +444,7 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
 
 def format_report(r: Report) -> str:
     lines = [
-        f"Filings evaluated: {r.n}",
+        f"Filings evaluated: {r.n}{_coverage_text(r)}",
         _cap_text(r),
         "",
         "Mean |abnormal return| by materiality score",
@@ -442,6 +474,15 @@ def _by_event_lines(by_event: dict[str, dict[str, float]]) -> list[str]:
         f"  {ev}: {v['mean_abs_ar']:.2%} mean move, Spearman {fmt_metric(v['spearman'], '.2f')}  (n={v['n']})"
         for ev, v in events
     )]
+
+
+def _coverage_text(r: Report) -> str:
+    parts = []
+    if r.unpriced:
+        parts.append(f"{r.unpriced:,} scored filing{'s' if r.unpriced != 1 else ''} not priced")
+    if r.no_ticker:
+        parts.append(f"{r.no_ticker:,} with no ticker")
+    return f" ({', '.join(parts)})" if parts else ""
 
 
 def _cap_text(r: Report) -> str:
