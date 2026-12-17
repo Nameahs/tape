@@ -103,7 +103,8 @@ class YFinancePrices:
         if isinstance(closes, pd.Series):
             closes = closes.to_frame(tickers[0])
         closes.index = pd.to_datetime(closes.index).date
-        return closes
+        # A live quote appended to the session's daily bar has a different timestamp but the same date.
+        return closes.groupby(level=0, sort=True).last()
 
 
 def market_close(day: date) -> time:
@@ -177,6 +178,11 @@ def compute_outcomes(conn: sqlite3.Connection, prices: PriceSource,
         raise PricesUnavailable(f"{type(e).__name__}: {e}") from e
     if closes.empty or MARKET not in closes.columns:
         raise PricesUnavailable(f"no {MARKET} prices between {first} and {last}")
+    if closes.index.has_duplicates:
+        # Two rows for one session (yfinance sometimes appends a live quote to the daily bar) would
+        # break the reindex below. Keep the last close each column has for the day, so a row that only
+        # carries some tickers doesn't blank out the rest.
+        closes = closes.groupby(level=0, sort=True).last()
     if no_prices is not None:
         priced = set(closes.columns[closes.notna().any(axis=0)])
         no_prices.extend(t for t in tickers if t != MARKET and t not in priced)
