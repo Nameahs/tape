@@ -111,6 +111,19 @@ def test_an_empty_download_is_an_empty_frame(download, empty):
     closes = YFinancePrices().closes(["AAPL", "SPY"], START, END)
 
     assert closes.empty
+    assert list(closes.columns) == ["AAPL", "SPY"]
+
+
+def test_a_session_downloaded_twice_comes_back_as_one_row(download):
+    # The daily bar plus a live quote for the same session: two timestamps, one date.
+    index = pd.DatetimeIndex(["2026-10-05", "2026-10-06", "2026-10-06 15:42"], name="Date")
+    download.result = _multi({"AAPL": [1.0, 2.0, 2.5], "SPY": [10.0, 11.0, np.nan]}, index=index)
+
+    closes = YFinancePrices().closes(["AAPL", "SPY"], START, END)
+
+    assert list(closes.index) == [date(2026, 10, 5), date(2026, 10, 6)]
+    assert closes.at[date(2026, 10, 6), "AAPL"] == 2.5  # the later close
+    assert closes.at[date(2026, 10, 6), "SPY"] == 11.0  # a NaN in the later row doesn't erase it
 
 
 def test_an_empty_download_says_the_market_prices_are_missing(conn, download):

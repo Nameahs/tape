@@ -103,7 +103,8 @@ class YFinancePrices:
         if isinstance(closes, pd.Series):
             closes = closes.to_frame(tickers[0])
         closes.index = pd.to_datetime(closes.index).date
-        return closes
+        # A live quote appended to the session's daily bar has a different timestamp but the same date.
+        return closes.groupby(level=0, sort=True).last()
 
 
 def market_close(day: date) -> time:
