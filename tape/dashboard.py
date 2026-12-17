@@ -226,6 +226,17 @@ def _by_event_table(by_event: dict | None) -> str:
             '<th class="num">Rank correlation</th></tr>' + rows + "</table></div>")
 
 
+def _coverage_note(report: dict) -> str:
+    """How many scored filings the evaluation left out for lack of prices; empty in older reports."""
+    parts = []
+    unpriced, no_ticker = report.get("unpriced"), report.get("no_ticker")
+    if _is_number(unpriced) and unpriced > 0:
+        parts.append(f"{unpriced:,.0f} scored filing{'s' if unpriced != 1 else ''} not priced")
+    if _is_number(no_ticker) and no_ticker > 0:
+        parts.append(f"{no_ticker:,.0f} with no ticker")
+    return f" ({', '.join(parts)})" if parts else ""
+
+
 def _cap_note(report: dict) -> str:
     """Says the means are capped and how many filings the cap touched; empty for reports without a cap."""
     cap, capped = report.get("abs_ar_cap"), report.get("capped")  # absent in older reports
@@ -291,7 +302,7 @@ def build(conn: sqlite3.Connection, report: dict | None, now: datetime | None = 
             for k in SCORE_BUCKETS if k in by_score
         )
         eval_html = (
-            f'<p class="muted">{report["n"]:,} filings with next-day prices. '
+            f'<p class="muted">{report["n"]:,} filings with next-day prices{_coverage_note(report)}. '
             'Higher scores should mean bigger moves.</p>'
             + _cap_note(report)
             + _bar_chart(report["by_score"])

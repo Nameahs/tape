@@ -366,6 +366,18 @@ def test_build_leaves_out_cap_note_without_a_usable_cap(extra, conn):
     assert "n/a" not in html.split("Does a higher score")[1].split("Item-code rule")[0]
 
 
+def test_build_says_how_many_scored_filings_were_never_priced(conn):
+    html = build(conn, {**REPORT, "unpriced": 38, "no_ticker": 21}, NOW)
+    assert "filings with next-day prices (38 scored filings not priced, 21 with no ticker)." in html
+    assert "(1 scored filing not priced)." in build(conn, {**REPORT, "unpriced": 1, "no_ticker": 0}, NOW)
+
+
+@pytest.mark.parametrize("extra", [{}, {"unpriced": 0, "no_ticker": 0}, {"unpriced": None, "no_ticker": "x"}])
+def test_build_leaves_out_coverage_note_without_counts(extra, conn):
+    # Reports written before the counts existed, a fully priced sample, and hand-edited junk.
+    assert f"{REPORT['n']:,} filings with next-day prices. " in build(conn, {**REPORT, **extra}, NOW)
+
+
 def test_write_shows_cap_note_from_a_report_on_disk(conn, tmp_path):
     report_path = tmp_path / "eval.json"
     report_path.write_text(evaluate(_frame(signal=1.0, n=300)).to_json(), encoding="utf-8")

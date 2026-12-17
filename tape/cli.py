@@ -374,6 +374,7 @@ def cmd_evaluate(args, settings, conn) -> int:
         evaluate,
         format_report,
         load_frame,
+        not_priced,
     )
 
     if not args.skip_prices:
@@ -400,6 +401,8 @@ def cmd_evaluate(args, settings, conn) -> int:
         # refreshes the dashboard, and leave any earlier report in place rather than overwrite it.
         print(f"not enough outcomes to evaluate yet: {e.have} of {e.need}; report not written")
         return 0
+    # Filings that never got an outcome aren't in the metrics; say how many so a skewed sample shows.
+    report.unpriced, report.no_ticker = not_priced(conn)
     print(format_report(report))
     try:
         write_atomic(Path(args.out), report.to_json())
