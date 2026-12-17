@@ -562,6 +562,10 @@ def main(argv: list[str] | None = None) -> int:
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     # At INFO httpx logs every request URL, and the Telegram token is part of the URL.
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    # yfinance logs an ERROR for every ticker Yahoo doesn't carry, and an unpriceable filing is retried
+    # nightly for PRICE_LOOKBACK_DAYS. The report already counts the filings that went unpriced, and a
+    # failed download still reaches the log as PricesUnavailable.
+    logging.getLogger("yfinance").setLevel(logging.CRITICAL)
     try:
         settings = Settings.from_env()
         conn = db.connect(settings.db_path, create=getattr(args, "creates_store", False))

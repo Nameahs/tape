@@ -1853,3 +1853,23 @@ def test_evaluate_prints_no_missing_session_line_for_a_full_download(tmp_path, m
 
     assert main(["evaluate", "--out", str(tmp_path / "eval.json")]) == 0
     assert "no market close" not in capsys.readouterr().out
+
+
+class _NoisyPrices:
+    """Logs the way yfinance does for a ticker Yahoo doesn't carry, then returns what it has."""
+
+    def closes(self, tickers, start, end):
+        logging.getLogger("yfinance").error("1 Failed download: ['EXMP']: YFTzMissingError('possibly delisted')")
+        return pd.DataFrame({"SPY": [400.0, 404.0]}, index=[date(2026, 10, 5), date(2026, 10, 6)])
+
+
+def test_evaluate_keeps_yfinance_per_ticker_errors_out_of_the_log(tmp_path, monkeypatch, caplog):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    _seed(path)
+    monkeypatch.setattr("tape.evaluate.YFinancePrices", _NoisyPrices)
+
+    with caplog.at_level(logging.WARNING):
+        assert main(["evaluate", "--out", str(tmp_path / "eval.json")]) == 0
+
+    assert not [r for r in caplog.records if r.name == "yfinance"]
