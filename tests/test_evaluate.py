@@ -132,6 +132,29 @@ class RecordingPrices(FakePrices):
         return super().closes(tickers, start, end)
 
 
+class DuplicateDayPrices(FakePrices):
+    """A source that returns Oct 7 twice, the second row being a later quote for the same session."""
+
+    def closes(self, tickers, start, end):
+        df = super().closes(tickers, start, end).astype(float)
+        extra = df.loc[[date(2026, 10, 7)]].copy()
+        extra.loc[:, "SPY"] = np.nan  # the live quote only has some columns
+        return pd.concat([df, extra])
+
+
+def test_compute_outcomes_prices_through_a_duplicated_date(conn):
+    f = make_filing(1, accepted_at="2026-10-06T16:30:00-04:00")  # after close -> Oct 7
+    db.upsert_filing(conn, f)
+    db.upsert_score(conn, make_score(f.accession_no))
+
+    assert compute_outcomes(conn, DuplicateDayPrices(), today=TODAY) == 1
+
+    row = conn.execute("SELECT * FROM outcomes").fetchone()
+    assert row["event_day"] == "2026-10-07"
+    # The NaN SPY in the later row doesn't blank out the session's close.
+    assert row["abnormal_return"] == pytest.approx(-0.10)
+
+
 def test_compute_outcomes_skips_filings_older_than_lookback(conn):
     # An unpriceable filing from a backfill months ago must not pin the download window.
     stale = make_filing(1, accepted_at="2026-06-01T10:00:00-04:00", ticker="GONE")
