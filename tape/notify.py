@@ -13,10 +13,15 @@ from tape.config import ConfigError
 API = "https://api.telegram.org/bot{token}/sendMessage"
 LIMIT = 4096  # Telegram's max message length, in UTF-16 code units
 MAX_ATTEMPTS = 4  # per chunk, so one rate limit doesn't cut a digest off halfway
-MAX_RETRY_AFTER = 30.0  # never wait longer than this on one 429
+# The longest 429 wait worth sleeping through. Telegram asks for more after a burst to a flood-limited chat;
+# a retry inside that window only earns another 429, so the send gives up at once instead.
+MAX_RETRY_AFTER = 30.0
 # Server-side failures worth another try. Telegram returns these during incidents and they usually clear
 # within seconds; other 4xx (bad token, unknown chat) will fail the same way every time.
 RETRY_STATUSES = frozenset({500, 502, 503, 504})
+# Pause between the messages of one digest. Telegram allows about one message per second to a chat, and
+# back-to-back chunks are what set off its 429s in the first place.
+CHUNK_GAP = 1.0
 
 
 class PartialSend(httpx.HTTPError):
@@ -95,6 +100,8 @@ def send_telegram(text: str, token: str | None = None, chat_id: str | None = Non
         parts = chunks(text)
         sent = 0
         for part in parts:
+            if sent:
+                time.sleep(CHUNK_GAP)
             try:
                 _post(http, API.format(token=token), {
                     "chat_id": chat_id, "text": part, "disable_web_page_preview": True,
@@ -142,9 +149,14 @@ def _post(client: httpx.Client, url: str, payload: dict[str, object]) -> httpx.R
                 raise
             time.sleep(float(2**attempt))
             continue
-        if resp.status_code == 429 and attempt < last:
-            time.sleep(_retry_after(resp, attempt))
-            continue
+        note = None
+        if resp.status_code == 429:
+            delay = _retry_after(resp, attempt)
+            if delay > MAX_RETRY_AFTER:
+                note = f"rate limited for {delay:g}s"
+            elif attempt < last:
+                time.sleep(delay)
+                continue
         if resp.status_code in RETRY_STATUSES and attempt < last:
             time.sleep(float(2**attempt))
             continue
@@ -153,9 +165,9 @@ def _post(client: httpx.Client, url: str, payload: dict[str, object]) -> httpx.R
         except httpx.HTTPStatusError as e:
             # The status line alone makes a wrong chat id, a blocked bot and a revoked token look
             # the same; Telegram says which one in the body.
-            description = _description(resp)
-            if description:
-                e.args = (f"{e.args[0]}: {description}", *e.args[1:])
+            details = [d for d in (_description(resp), note) if d]
+            if details:
+                e.args = (f"{e.args[0]}: {'; '.join(details)}", *e.args[1:])
             raise
         return resp
     raise AssertionError("unreachable")
@@ -171,11 +183,13 @@ def _description(resp: httpx.Response) -> str | None:
 
 
 def _retry_after(resp: httpx.Response, attempt: int) -> float:
-    """Telegram puts the wait in the JSON body (parameters.retry_after); fall back to backoff."""
+    """Seconds Telegram asked us to wait, from the JSON body (parameters.retry_after); backoff without one.
+    Not capped: the caller decides whether the wait is worth sleeping through.
+    """
     try:
         delay = float(resp.json()["parameters"]["retry_after"])
     except (ValueError, KeyError, TypeError):
         delay = float(2**attempt)
     if not math.isfinite(delay):  # json() accepts NaN/Infinity, and time.sleep(nan) raises
         delay = float(2**attempt)
-    return min(max(delay, 0.0), MAX_RETRY_AFTER)
+    return max(delay, 0.0)
