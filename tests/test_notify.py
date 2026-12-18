@@ -371,10 +371,23 @@ def test_send_telegram_reports_a_partial_send(sleeps):
     with pytest.raises(PartialSend) as e:
         send_telegram("\n".join(["a" * 3000, "b" * 3000]), token=token, chat_id="42", client=httpx.Client())
     assert (e.value.sent, e.value.total) == (1, 2)
+    assert e.value.delivered == ("a" * 3000,)
     assert isinstance(e.value.__cause__, httpx.HTTPStatusError)
     assert str(e.value).startswith("1 of 2 messages sent: ")
     assert "message is too long" in str(e.value)
     assert token not in str(e.value)
+
+
+@respx.mock
+def test_send_telegram_partial_send_carries_every_delivered_message(sleeps):
+    ok = httpx.Response(200, json={"ok": True})
+    respx.post(API.format(token="T")).mock(side_effect=[ok, ok, httpx.Response(500, json={"ok": False})] +
+                                           [httpx.Response(500, json={"ok": False})] * (MAX_ATTEMPTS - 1))
+    text = "\n".join(["a" * 3000, "b" * 3000, "c" * 3000])
+    with pytest.raises(PartialSend) as e:
+        send_telegram(text, token="T", chat_id="42", client=httpx.Client())
+    assert (e.value.sent, e.value.total) == (2, 3)
+    assert e.value.delivered == ("a" * 3000, "b" * 3000)
 
 
 @respx.mock
