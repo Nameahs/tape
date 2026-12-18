@@ -187,6 +187,12 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE filings ADD COLUMN cut_at_deadline INTEGER NOT NULL DEFAULT 0;
     """,
+    # 16: when an agent's `tape digest --json` last handed the filing out to be sent. The agent reads and marks
+    # in two separate calls, which no process lock can span, so a second read inside the claim window skips
+    # filings another turn is already sending. NULL means unclaimed; an old claim just expires.
+    """
+    ALTER TABLE briefs ADD COLUMN digest_claimed_at TEXT;
+    """,
 ]
 
 # Failed scoring attempts before a filing is left out of unscored(). Few enough that a filing Jev always
@@ -737,7 +743,8 @@ def _pending_briefs_query(since_iso: str | None) -> tuple[str, tuple[str, ...]]:
     return sql, params
 
 
-def digest_since(conn: sqlite3.Connection, since_iso: str) -> list[sqlite3.Row]:
+def digest_since(conn: sqlite3.Connection, since_iso: str,
+                 claimed_after: str | None = None) -> list[sqlite3.Row]:
     """Filings routed 'now' or 'digest' that no digest has reported yet and EDGAR accepted at or after
     `since_iso`, most material first. The acceptance bound keeps a reroute or a long backfill from
     flooding the digest with old filings. Jev's scores are often round numbers, so ties are broken newest
@@ -748,19 +755,42 @@ def digest_since(conn: sqlite3.Connection, since_iso: str) -> list[sqlite3.Row]:
     came out, and its `route` and `briefed`, 1 when a brief was already sent for the filing (the same
     blank test as `pending_briefs`), so the digest can tell those apart from filings it is the first to
     report: 'digest' routes and 'now' routes left over the per-run brief cap.
+
+    With `claimed_after`, filings `claim_digest` handed out after that instant are left out too: another
+    reader is sending them. Older claims have expired and no longer hide anything.
     """
+    claim_clause = ""
+    params: tuple[str, ...] = (since_iso,)
+    if claimed_after is not None:
+        claim_clause = ("AND (b.digest_claimed_at IS NULL"
+                        " OR julianday(b.digest_claimed_at) <= julianday(?))")
+        params += (claimed_after,)
     return conn.execute(
-        """
+        f"""
         SELECT f.accession_no, f.ticker, f.company, f.url, f.accepted_at, s.materiality, s.event, s.direction,
                b.route,
                trim(COALESCE(b.brief_text, ''), ' ' || char(9, 10, 13)) <> '' AS briefed
         FROM briefs b JOIN filings f USING (accession_no) JOIN scores s USING (accession_no)
         WHERE b.route IN ('now', 'digest') AND b.digested_at IS NULL
           AND julianday(f.accepted_at) >= julianday(?)
+          {claim_clause}
         ORDER BY s.materiality DESC, julianday(f.accepted_at) DESC, f.accession_no
         """,
-        (since_iso,),
+        params,
     ).fetchall()
+
+
+def claim_digest(conn: sqlite3.Connection, accessions: Iterable[str], at_iso: str) -> int:
+    """Record that these filings were just handed to a reader to send, so `digest_since` with a
+    `claimed_after` before `at_iso` skips them. Filings already digested are left alone, and a new claim
+    replaces an expired one. Returns how many were claimed.
+    """
+    return sum(
+        conn.execute(
+            "UPDATE briefs SET digest_claimed_at = ? WHERE accession_no = ? AND digested_at IS NULL", (at_iso, acc)
+        ).rowcount
+        for acc in accessions
+    )
 
 
 def undigested_counts(conn: sqlite3.Connection, since_iso: str, window_hours: float) -> tuple[int, int]:
