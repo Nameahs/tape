@@ -48,6 +48,11 @@ lock held exits 1. `tape reroute` takes the same lock, since it rewrites routes 
 and exits 1 without changing anything if a pass holds it; `reroute --dry-run` writes nothing and
 doesn't need it. The other commands only read the store, or write a single brief, and never wait.
 
+`tape digest --send`, and a bare `tape digest --mark` that marks what it prints, hold a separate lock
+(`tape.db.digest.lock`) from reading the unreported filings until they are marked, so a manual send
+during a scheduled one can't deliver the same filings twice. It never waits on a pass. A digest that
+finds it held logs one line, prints and sends nothing, and exits 0; the other send covers those filings.
+
 ## Configuration
 
 | Variable | Default | Purpose |

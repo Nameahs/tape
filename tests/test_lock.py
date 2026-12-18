@@ -3,7 +3,7 @@ import sys
 
 import pytest
 
-from tape.lock import PipelineBusy, is_locked, lock_path, pipeline_lock
+from tape.lock import DigestBusy, PipelineBusy, digest_lock, is_locked, lock_path, pipeline_lock
 
 
 def test_lock_file_sits_next_to_the_database(tmp_path):
@@ -103,3 +103,25 @@ def test_is_locked_sees_a_lock_held_by_another_process(tmp_path):
     finally:
         proc.communicate("\n", timeout=10)
     assert not is_locked(db)
+
+
+def test_digest_lock_sits_next_to_the_database(tmp_path):
+    assert lock_path(tmp_path / "tape.db", ".digest.lock") == tmp_path.resolve() / "tape.db.digest.lock"
+
+
+def test_digest_lock_refuses_a_second_sender(tmp_path):
+    db_path = tmp_path / "tape.db"
+    with digest_lock(db_path), pytest.raises(DigestBusy):
+        with digest_lock(db_path):
+            pass
+    with digest_lock(db_path):  # released once the first sender is done
+        pass
+
+
+def test_digest_and_pipeline_locks_are_independent(tmp_path):
+    # A digest mustn't wait on a pass that may run for an hour, nor a pass on a digest.
+    db_path = tmp_path / "tape.db"
+    with pipeline_lock(db_path), digest_lock(db_path):
+        assert is_locked(db_path)
+    with digest_lock(db_path):
+        assert not is_locked(db_path)

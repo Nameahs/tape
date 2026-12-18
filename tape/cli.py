@@ -231,6 +231,22 @@ def cmd_digest(args, settings, conn) -> int:
                   file=sys.stderr)
             return 2
         return _mark_digested(conn, args.mark, now)
+    if not (args.send or args.mark is not None):
+        # A plain print or --json marks nothing, so a second reader can't make it deliver anything twice.
+        return _digest(args, conn, now)
+    from tape.lock import DigestBusy, digest_lock
+
+    # Held from the query to the mark, so a second sender can't read the rows this one hasn't marked yet.
+    try:
+        with digest_lock(settings.db_path):
+            return _digest(args, conn, now)
+    except DigestBusy:
+        # Not a failure: the filings are going out with the other send, so this run has nothing to do.
+        log.warning("digest already being sent by another tape digest; nothing printed or sent")
+        return 0
+
+
+def _digest(args, conn, now: datetime) -> int:
     rows = db.digest_since(conn, (now - timedelta(hours=args.hours)).isoformat())
     if args.json:
         # For the agent, which formats and sends the digest itself and then needs the accession
