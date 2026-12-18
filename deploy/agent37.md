@@ -40,6 +40,11 @@ goes out in the next one. `--send` marks them reported once Telegram accepts the
 them for the next run if it fails. The agent path prints the filings with `tape digest --json` and,
 once its message is sent, marks exactly those with `tape digest --mark ACC [ACC ...]`, so a failed
 send marks nothing and a filing routed while the agent was sending stays for the next digest.
+`--json` also claims what it lists for ten minutes, so a second turn reading the digest before the
+first one marks it (a retried job, or a manual "send the digest") gets only the filings routed since,
+and `--send` skips them too. A turn that dies before `--mark` only delays its filings: the claim
+expires and the next digest lists them again. If a script `--send` is mid-delivery, `--json` exits 1
+with "try again in a minute" on stderr rather than print an empty list that looks like a quiet day.
 Filings accepted more than five days ago are left out (`--hours` changes that), so a reroute or a
 long backfill doesn't flood the digest.
 

@@ -13,6 +13,7 @@ import respx
 
 from tape import db
 from tape.cli import (
+    DIGEST_CLAIM_MINUTES,
     DIGEST_LOOKBACK_HOURS,
     EXIT_TEMPFAIL,
     MAX_WINDOW_DAYS,
@@ -470,15 +471,27 @@ def test_bare_mark_while_a_send_holds_the_lock_marks_nothing(tmp_path, monkeypat
     assert _digested(path) == {acc: None}
 
 
-@pytest.mark.parametrize(("flags", "expected"), [([], "4.4  EXMP  mna"), (["--json"], '"event": "mna"')])
-def test_digest_without_send_still_prints_while_a_send_holds_the_lock(tmp_path, monkeypatch, capsys, flags, expected):
+def test_digest_without_send_still_prints_while_a_send_holds_the_lock(tmp_path, monkeypatch, capsys):
     path = tmp_path / "t.db"
     monkeypatch.setenv("TAPE_DB_PATH", str(path))
     _seed(path)
 
     with digest_lock(path):
-        assert main(["digest", *flags]) == 0
-    assert expected in capsys.readouterr().out
+        assert main(["digest"]) == 0
+    assert "4.4  EXMP  mna" in capsys.readouterr().out
+
+
+def test_digest_json_while_a_send_holds_the_lock_lists_nothing_and_says_so(tmp_path, monkeypatch, capsys):
+    # An empty list would read as a quiet day, so the agent gets an error and tries again.
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    _seed(path)
+
+    with digest_lock(path):
+        assert main(["digest", "--json"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "try again" in captured.err
 
 
 def test_digest_send_releases_the_lock_after_a_failed_send(tmp_path, monkeypatch, capsys):
@@ -1755,6 +1768,81 @@ def test_digest_json_prints_an_empty_list_and_marks_nothing(tmp_path, monkeypatc
 
     assert main(["digest", "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == []
+
+
+def _json_digest(capsys):
+    assert main(["digest", "--json"]) == 0
+    return [r["accession_no"] for r in json.loads(capsys.readouterr().out)]
+
+
+def _age_claims(path, minutes):
+    at = (datetime.now(UTC) - timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with closing(db.connect(path)) as conn, db.transaction(conn):
+        conn.execute("UPDATE briefs SET digest_claimed_at = ? WHERE digest_claimed_at IS NOT NULL", (at,))
+
+
+def test_two_json_digests_in_a_row_list_disjoint_filings(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    first = _route(path, 1, 3.4)
+    assert _json_digest(capsys) == [first]
+
+    second = _route(path, 2, 3.2)  # routed while the first turn is still sending
+    assert _json_digest(capsys) == [second]
+    assert _json_digest(capsys) == []
+    # A person reading the plain digest still sees everything not yet reported.
+    assert main(["digest"]) == 0
+    assert len(capsys.readouterr().out.splitlines()) == 3
+
+
+def test_digest_json_lists_a_filing_again_once_its_claim_expires(tmp_path, monkeypatch, capsys):
+    # The turn that claimed it died before --mark; the next digest picks it up instead of losing it.
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    acc = _route(path, 1, 3.4)
+    assert _json_digest(capsys) == [acc]
+
+    _age_claims(path, DIGEST_CLAIM_MINUTES - 1)
+    assert _json_digest(capsys) == []
+    _age_claims(path, DIGEST_CLAIM_MINUTES + 1)
+    assert _json_digest(capsys) == [acc]
+
+
+def test_mark_after_a_json_claim_marks_as_before(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    acc = _route(path, 1, 3.4)
+    assert _json_digest(capsys) == [acc]
+
+    assert main(["digest", "--mark", acc]) == 0
+    assert _digested(path)[acc] is not None
+    _age_claims(path, DIGEST_CLAIM_MINUTES + 1)
+    assert _json_digest(capsys) == []
+
+
+def test_digest_send_skips_filings_an_agent_turn_has_claimed(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    claimed = _route(path, 1, 3.4)
+    assert _json_digest(capsys) == [claimed]
+    _route(path, 2, 3.2, event="mna")
+
+    sent = []
+    assert _send_digest(monkeypatch, sent.append) == 0
+    assert len(sent) == 1 and "mna" in sent[0] and "guidance" not in sent[0]
+    # Left for the agent's --mark, not marked by a send that never listed it.
+    assert _digested(path)[claimed] is None
+
+
+def test_stats_counts_claimed_but_unmarked_filings_as_unreported(tmp_path, monkeypatch, capsys):
+    from tape.stats import collect
+
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    _route(path, 1, 3.4)
+    assert len(_json_digest(capsys)) == 1
+    with closing(db.connect(path)) as conn:
+        assert collect(conn, 7, digest_window_hours=DIGEST_LOOKBACK_HOURS).undigested == 1
 
 
 def test_digest_json_cannot_be_sent(capsys):
