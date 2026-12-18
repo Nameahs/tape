@@ -146,11 +146,36 @@ def test_send_telegram_retries_429_and_sends_every_chunk(sleeps):
 
 
 @respx.mock
-def test_send_telegram_caps_retry_after(sleeps):
+def test_send_telegram_waits_out_retry_after_at_the_cap(sleeps):
     ok = httpx.Response(200, json={"ok": True})
-    respx.post(API.format(token="T")).mock(side_effect=[_rate_limited(600), ok])
+    respx.post(API.format(token="T")).mock(side_effect=[_rate_limited(notify.MAX_RETRY_AFTER), ok])
     send_telegram("hi", token="T", chat_id="42", client=httpx.Client())
     assert sleeps == [notify.MAX_RETRY_AFTER]
+
+
+@respx.mock
+def test_send_telegram_gives_up_at_once_when_retry_after_exceeds_the_cap(sleeps):
+    # A retry inside Telegram's penalty window only gets another 429, so don't sleep into it.
+    route = respx.post(API.format(token="T")).mock(return_value=_rate_limited(55))
+    with pytest.raises(httpx.HTTPStatusError) as e:
+        send_telegram("hi", token="T", chat_id="42", client=httpx.Client())
+    assert route.call_count == 1
+    assert sleeps == []
+    assert "rate limited for 55s" in str(e.value)
+
+
+@respx.mock
+def test_send_telegram_long_rate_limit_mid_digest_is_a_partial_send(sleeps):
+    token = "123456:SECRET"
+    ok = httpx.Response(200, json={"ok": True})
+    long_wait = httpx.Response(429, json={"ok": False, "description": "Too Many Requests: retry after 42",
+                                          "parameters": {"retry_after": 42}})
+    respx.post(API.format(token=token)).mock(side_effect=[ok, long_wait])
+    with pytest.raises(PartialSend) as e:
+        send_telegram("\n".join(["a" * 3000, "b" * 3000]), token=token, chat_id="42", client=httpx.Client())
+    assert (e.value.sent, e.value.total) == (1, 2)
+    assert str(e.value).endswith("Too Many Requests: retry after 42; rate limited for 42s")
+    assert 42.0 not in sleeps
 
 
 @respx.mock
