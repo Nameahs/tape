@@ -19,6 +19,9 @@ MAX_RETRY_AFTER = 30.0
 # Server-side failures worth another try. Telegram returns these during incidents and they usually clear
 # within seconds; other 4xx (bad token, unknown chat) will fail the same way every time.
 RETRY_STATUSES = frozenset({500, 502, 503, 504})
+# Pause between the messages of one digest. Telegram allows about one message per second to a chat, and
+# back-to-back chunks are what set off its 429s in the first place.
+CHUNK_GAP = 1.0
 
 
 class PartialSend(httpx.HTTPError):
@@ -97,6 +100,8 @@ def send_telegram(text: str, token: str | None = None, chat_id: str | None = Non
         parts = chunks(text)
         sent = 0
         for part in parts:
+            if sent:
+                time.sleep(CHUNK_GAP)
             try:
                 _post(http, API.format(token=token), {
                     "chat_id": chat_id, "text": part, "disable_web_page_preview": True,
