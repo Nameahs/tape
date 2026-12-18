@@ -25,7 +25,7 @@ from tape.cli import (
 from tape.edgar import FEED_URL, EdgarBlockedError
 from tape.evaluate import PRICE_LOOKBACK_DAYS
 from tape.holidays import nyse_sessions
-from tape.lock import pipeline_lock
+from tape.lock import digest_lock, pipeline_lock
 from tape.notify import API
 from tests.conftest import make_filing, make_score
 
@@ -429,6 +429,70 @@ def test_digest_send_failure_leaves_filings_for_the_next_digest(tmp_path, monkey
     sent = []
     assert _send_digest(monkeypatch, sent.append) == 0
     assert "4.4  EXMP  mna" in sent[0]
+
+
+def test_digest_send_while_another_send_holds_the_lock_sends_nothing(tmp_path, monkeypatch, capsys, caplog):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    acc = _seed(path)
+    sent = []
+
+    with digest_lock(path):
+        assert _send_digest(monkeypatch, sent.append) == 0
+    assert sent == []
+    assert capsys.readouterr().out == ""
+    assert "already being sent" in caplog.text
+    # Left for the send holding the lock to mark, or for the next digest if that one fails.
+    assert _digested(path) == {acc: None}
+
+
+def test_digest_send_makes_no_telegram_request_while_locked(tmp_path, monkeypatch):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    _seed(path)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "t")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "c")
+
+    with respx.mock(assert_all_called=False) as router, digest_lock(path):
+        assert main(["digest", "--send"]) == 0
+    assert not router.calls
+
+
+def test_bare_mark_while_a_send_holds_the_lock_marks_nothing(tmp_path, monkeypatch, capsys):
+    # Print-and-mark delivers what it prints, so it mustn't mark rows the running send may still fail on.
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    acc = _seed(path)
+
+    with digest_lock(path):
+        assert main(["digest", "--mark"]) == 0
+    assert capsys.readouterr().out == ""
+    assert _digested(path) == {acc: None}
+
+
+@pytest.mark.parametrize(("flags", "expected"), [([], "4.4  EXMP  mna"), (["--json"], '"event": "mna"')])
+def test_digest_without_send_still_prints_while_a_send_holds_the_lock(tmp_path, monkeypatch, capsys, flags, expected):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    _seed(path)
+
+    with digest_lock(path):
+        assert main(["digest", *flags]) == 0
+    assert expected in capsys.readouterr().out
+
+
+def test_digest_send_releases_the_lock_after_a_failed_send(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    _seed(path)
+
+    def boom(text):
+        raise httpx.ConnectError("connection refused")
+
+    assert _send_digest(monkeypatch, boom) == 1
+    sent = []
+    assert _send_digest(monkeypatch, sent.append) == 0
+    assert len(sent) == 1
 
 
 def test_digest_send_without_credentials_marks_nothing(tmp_path, monkeypatch):
