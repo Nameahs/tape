@@ -1,4 +1,5 @@
-"""A process-wide lock so two pipeline passes never work on the same store at once."""
+"""Process-wide locks on a store: one so two pipeline passes never work on it at once, and a separate
+one so two digest sends never deliver the same filings twice."""
 
 from __future__ import annotations
 
@@ -8,16 +9,27 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+PIPELINE_SUFFIX = ".lock"
+DIGEST_SUFFIX = ".digest.lock"
 
-class PipelineBusy(Exception):
+
+class LockBusy(Exception):
+    """Another process holds this lock; the message is the lock file's path."""
+
+
+class PipelineBusy(LockBusy):
     """Another process holds the pipeline lock for this store."""
 
 
-def lock_path(db_path: Path) -> Path:
-    """`<db>.lock` next to the real store. Resolved, so a store reached through a symlink locks the
+class DigestBusy(LockBusy):
+    """Another process is sending the digest for this store."""
+
+
+def lock_path(db_path: Path, suffix: str = PIPELINE_SUFFIX) -> Path:
+    """`<db><suffix>` next to the real store. Resolved, so a store reached through a symlink locks the
     same file as its target; non-strict, so a store that doesn't exist yet still gets a lock."""
     db_path = Path(db_path).resolve()
-    return db_path.with_name(db_path.name + ".lock")
+    return db_path.with_name(db_path.name + suffix)
 
 
 @contextmanager
@@ -28,14 +40,30 @@ def pipeline_lock(db_path: Path) -> Iterator[None]:
     raised at once instead of queueing behind a pass that may take an hour. flock is released by
     the OS when the process exits, so a crash or a killed job can't leave a stale lock behind.
     """
-    path = lock_path(Path(db_path))
+    with _flock(lock_path(Path(db_path)), PipelineBusy):
+        yield
+
+
+@contextmanager
+def digest_lock(db_path: Path) -> Iterator[None]:
+    """Hold an exclusive lock on `<db>.digest.lock` while a digest is read, sent and marked.
+
+    Separate from the pipeline lock, so a digest never waits on an hour-long pass, and non-blocking
+    like it: a second sender gets DigestBusy at once rather than sending the same rows after the first.
+    """
+    with _flock(lock_path(Path(db_path), DIGEST_SUFFIX), DigestBusy):
+        yield
+
+
+@contextmanager
+def _flock(path: Path, busy: type[LockBusy]) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as e:
-            raise PipelineBusy(str(path)) from e
+            raise busy(str(path)) from e
         try:
             yield
         finally:
