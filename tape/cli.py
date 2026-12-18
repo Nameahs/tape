@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import sys
+from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -184,12 +185,35 @@ def format_digest(rows, hours: int | None = None, now: datetime | None = None) -
         return f"{title}: nothing material today." if hours is None else f"{title}: nothing material."
     n = len(rows)
     lines = [f"{title}: {n} {'filing' if n == 1 else 'filings'} worth a look"]
-    for r in rows:
-        name = r["ticker"] or r["company"]
-        marker = BRIEFED_MARKER if r["briefed"] else ""
-        when = _accepted_label(r["accepted_at"], today)
-        lines.append(f"{marker}{r['materiality']:.1f}  {name}  {r['event']} ({r['direction']})  {when}{r['url']}")
+    lines.extend(_digest_line(r, today) for r in rows)
     return "\n".join(lines)
+
+
+def _digest_line(r, today) -> str:
+    """One filing's line of the digest; `today` is the current ET date."""
+    name = r["ticker"] or r["company"]
+    marker = BRIEFED_MARKER if r["briefed"] else ""
+    when = _accepted_label(r["accepted_at"], today)
+    return f"{marker}{r['materiality']:.1f}  {name}  {r['event']} ({r['direction']})  {when}{r['url']}"
+
+
+def _delivered_rows(rows, delivered: tuple[str, ...], now: datetime) -> list:
+    """The rows whose digest line arrived whole in the `delivered` messages of a partly sent digest.
+
+    `chunks` splits the digest on line breaks, so a delivered filing's line is a whole line of some
+    delivered message. A line too long for one message is spread over several; unless all of them
+    went out it matches no delivered line, and the filing stays for the next digest. Lines are counted
+    rather than collected in a set, so two filings that print alike aren't both marked for one delivered line.
+    """
+    today = now.astimezone(ET).date()
+    seen = Counter(line for msg in delivered for line in msg.splitlines())
+    out = []
+    for r in rows:
+        line = _digest_line(r, today)
+        if seen[line]:
+            seen[line] -= 1
+            out.append(r)
+    return out
 
 
 def cmd_digest(args, settings, conn) -> int:
@@ -229,10 +253,14 @@ def cmd_digest(args, settings, conn) -> int:
         try:
             send_telegram(text)
         except PartialSend as e:
-            # Which filings made it out isn't known, so all stay unmarked and a rerun repeats the
-            # messages already in the chat; the log says so instead of claiming nothing went out.
-            log.error("digest partly sent (%d of %d messages): Telegram request failed: %s",
-                      e.sent, e.total, e.__cause__ or e)
+            # Mark the filings the chat already has, so the next digest lists only the ones that didn't
+            # go out instead of repeating the delivered messages.
+            done = _delivered_rows(rows, e.delivered, now)
+            if done:
+                with db.transaction(conn):
+                    db.mark_digested(conn, (r["accession_no"] for r in done), now.strftime("%Y-%m-%dT%H:%M:%SZ"))
+            log.error("digest partly sent (%d of %d messages, %d of %d filings marked): "
+                      "Telegram request failed: %s", e.sent, e.total, len(done), len(rows), e.__cause__ or e)
             return 1
         except httpx.HTTPError as e:
             # Left unmarked, so the next digest lists them again.

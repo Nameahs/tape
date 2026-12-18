@@ -27,13 +27,15 @@ CHUNK_GAP = 1.0
 class PartialSend(httpx.HTTPError):
     """A later message of a multi-message digest failed after earlier ones were delivered.
 
-    `sent` of `total` messages went out; the original error is the `__cause__`.
+    `sent` of `total` messages went out, and `delivered` holds their text, so a caller can tell which
+    lines of the digest reached the chat; the original error is the `__cause__`.
     """
 
-    def __init__(self, message: str, sent: int, total: int) -> None:
+    def __init__(self, message: str, sent: int, total: int, delivered: tuple[str, ...] = ()) -> None:
         super().__init__(message)
         self.sent = sent
         self.total = total
+        self.delivered = delivered
 
 
 def _units(s: str) -> int:
@@ -112,7 +114,8 @@ def send_telegram(text: str, token: str | None = None, chat_id: str | None = Non
                 e.args = tuple(a.replace(token, "***") if isinstance(a, str) else a for a in e.args)
                 if sent:
                     # The chat already has the first messages; a plain error would read as nothing sent.
-                    raise PartialSend(f"{sent} of {len(parts)} messages sent: {e}", sent, len(parts)) from e
+                    raise PartialSend(f"{sent} of {len(parts)} messages sent: {e}", sent, len(parts),
+                                      tuple(parts[:sent])) from e
                 raise
             sent += 1
         return sent

@@ -1577,11 +1577,11 @@ def test_digest_send_logs_a_partial_send(tmp_path, monkeypatch, caplog):
     ])
 
     assert main(["digest", "--send"]) == 1
-    assert "digest partly sent (1 of 3 messages)" in caplog.text
+    assert "digest partly sent (1 of 3 messages, 0 of 1 filings marked)" in caplog.text
     assert "bot was blocked by the user" in caplog.text
     assert "digest not sent" not in caplog.text
     assert token not in caplog.text
-    # Which filings went out isn't known, so none is marked and the next digest lists them all again.
+    # None of the delivered text is the filing's line, so it stays for the next digest.
     assert all(v is None for v in _digested(path).values())
 
 
@@ -1593,6 +1593,54 @@ def _route(path, n, materiality, route="digest", hours_ago=1, event="guidance"):
         db.set_route(conn, f.accession_no, route)
         conn.commit()
     return f.accession_no
+
+
+def _fail_after(sent: int, limit: int):
+    """A send_telegram stand-in that splits like the real one at `limit` and fails after `sent` messages."""
+    from tape.notify import PartialSend, chunks
+
+    def send(text):
+        parts = chunks(text, limit)
+        raise PartialSend(f"{sent} of {len(parts)} messages sent: boom", sent, len(parts), tuple(parts[:sent]))
+    return send
+
+
+def test_digest_partial_send_marks_the_filings_already_in_the_chat(tmp_path, monkeypatch, capsys, caplog):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    accs = [_route(path, n, 4.6 - n / 10) for n in range(5)]
+    # One line per message: the title, then a filing each. The third message is the last to arrive.
+    assert _send_digest(monkeypatch, _fail_after(3, 100)) == 1
+    marked = _digested(path)
+    assert [a for a in accs if marked[a] is not None] == accs[:2]
+    assert "digest partly sent (3 of 6 messages, 2 of 5 filings marked)" in caplog.text
+    capsys.readouterr()
+
+    sent = []
+    assert _send_digest(monkeypatch, sent.append) == 0
+    lines = sent[0].splitlines()
+    assert lines[0] == "Tape digest: 3 filings worth a look"
+    assert [line[:3] for line in lines[1:]] == ["4.4", "4.3", "4.2"]
+
+
+def test_digest_partial_send_marks_one_filing_per_delivered_line(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    # Same score, ticker, event and URL: both filings print the same digest line.
+    first = _route(path, 1, 4.0, hours_ago=1)
+    second = _route(path, 2, 4.0, hours_ago=2)
+    assert _send_digest(monkeypatch, _fail_after(2, 100)) == 1
+    assert _digested(path)[first] is not None
+    assert _digested(path)[second] is None
+
+
+def test_digest_partial_send_leaves_a_line_split_across_messages_unmarked(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    acc = _route(path, 1, 4.0)
+    # Each line is spread over several messages; only part of the filing's line went out.
+    assert _send_digest(monkeypatch, _fail_after(2, 30)) == 1
+    assert _digested(path) == {acc: None}
 
 
 def test_digest_json_lists_the_text_digests_filings_in_the_same_order(tmp_path, monkeypatch, capsys):
