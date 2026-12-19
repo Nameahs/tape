@@ -99,7 +99,7 @@ def test_migration_marks_existing_filings_as_not_cut_off(tmp_path):
         conn.commit()
     with closing(sqlite3.connect(path)) as old:
         old.executescript("ALTER TABLE filings DROP COLUMN cut_at_deadline; ALTER TABLE filings DROP COLUMN truncated; "
-                          f"PRAGMA user_version = {len(db.MIGRATIONS) - 2};")
+                          "ALTER TABLE briefs DROP COLUMN digest_claimed_at; PRAGMA user_version = 13;")
     with closing(db.connect(path)) as conn:
         assert conn.execute("SELECT truncated FROM filings").fetchone()[0] == 0
 
@@ -126,7 +126,7 @@ def test_migration_leaves_filings_cut_before_it_unknown(tmp_path):
         conn.commit()
     with closing(sqlite3.connect(path)) as old:
         old.executescript("ALTER TABLE filings DROP COLUMN cut_at_deadline; "
-                          f"PRAGMA user_version = {len(db.MIGRATIONS) - 1};")
+                          "ALTER TABLE briefs DROP COLUMN digest_claimed_at; PRAGMA user_version = 14;")
     with closing(db.connect(path)) as conn:
         row = conn.execute("SELECT truncated, cut_at_deadline FROM filings").fetchone()
         assert (row["truncated"], row["cut_at_deadline"]) == (1, 0)
@@ -406,6 +406,48 @@ def test_mark_digested_keeps_the_first_time_and_ignores_unknown_accessions(conn)
     assert row["digested_at"] == "2026-11-12T23:00:00Z"
 
 
+def _listed(conn, claimed_after=None):
+    return [r["accession_no"] for r in db.digest_since(conn, "2026-11-10T00:00:00Z", claimed_after)]
+
+
+def test_digest_skips_filings_claimed_inside_the_window(conn):
+    claimed = _routed(conn, 1, "2026-11-12T15:00:00-05:00")
+    later = _routed(conn, 2, "2026-11-12T16:00:00-05:00")
+    assert db.claim_digest(conn, [claimed], "2026-11-12T23:00:00Z") == 1
+
+    assert _listed(conn, "2026-11-12T22:50:00Z") == [later]
+    # Without a window nothing is hidden, so a plain print still shows every unreported filing.
+    assert _listed(conn) == [later, claimed]
+
+
+def test_an_expired_claim_lists_the_filing_again(conn):
+    acc = _routed(conn, 1, "2026-11-12T15:00:00-05:00")
+    db.claim_digest(conn, [acc], "2026-11-12T23:00:00Z")
+    # A claim made at the window's start has expired. Compared as instants, so 17:50 ET (22:50Z) is
+    # before the claim even though its string sorts after "2026-11-12T23".
+    assert _listed(conn, "2026-11-12T23:00:00Z") == [acc]
+    assert _listed(conn, "2026-11-12T17:50:00-05:00") == []
+    assert _listed(conn, "2026-11-12T18:10:00-05:00") == [acc]
+
+
+def test_claim_leaves_digested_filings_alone_and_a_reclaim_moves_the_time(conn):
+    sent = _routed(conn, 1, "2026-11-12T15:00:00-05:00")
+    open_ = _routed(conn, 2, "2026-11-12T16:00:00-05:00")
+    db.mark_digested(conn, [sent], "2026-11-12T23:00:00Z")
+    assert db.claim_digest(conn, [sent, open_, "nope"], "2026-11-13T23:00:00Z") == 1
+    assert db.claim_digest(conn, [open_], "2026-11-14T23:00:00Z") == 1
+    rows = dict(conn.execute("SELECT accession_no, digest_claimed_at FROM briefs").fetchall())
+    assert rows == {sent: None, open_: "2026-11-14T23:00:00Z"}
+
+
+def test_mark_after_a_claim_marks_as_before(conn):
+    acc = _routed(conn, 1, "2026-11-12T15:00:00-05:00")
+    db.claim_digest(conn, [acc], "2026-11-12T23:00:00Z")
+    assert db.mark_digested(conn, [acc], "2026-11-12T23:01:00Z") == 1
+    assert _listed(conn) == []
+    assert _listed(conn, "2026-11-13T00:00:00Z") == []
+
+
 def test_migration_leaves_existing_routes_unreported(tmp_path):
     path = tmp_path / "old.db"
     with closing(db.connect(path)) as conn:
@@ -416,7 +458,8 @@ def test_migration_leaves_existing_routes_unreported(tmp_path):
         old.executescript(
             "ALTER TABLE filings DROP COLUMN cut_at_deadline; ALTER TABLE filings DROP COLUMN truncated; "
             "DROP INDEX idx_runs_started_jd; "
-            "ALTER TABLE briefs DROP COLUMN digested_at; PRAGMA user_version = 11;"
+            "ALTER TABLE briefs DROP COLUMN digest_claimed_at; ALTER TABLE briefs DROP COLUMN digested_at; "
+            "PRAGMA user_version = 11;"
         )
     with closing(db.connect(path)) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS)

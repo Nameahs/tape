@@ -27,6 +27,9 @@ EXIT_TEMPFAIL = 75
 # were only routed by the weekend's passes or Tuesday's backfill. Older ones are left out so a reroute or
 # a long backfill doesn't flood the digest.
 DIGEST_LOOKBACK_HOURS = 120
+# How long filings handed out by `tape digest --json` stay hidden from the next reader. Long enough for an
+# agent turn to format, send and mark them; short enough that one that died only delays them a little.
+DIGEST_CLAIM_MINUTES = 10
 
 
 def _edgar(settings: Settings):
@@ -223,6 +226,10 @@ def cmd_digest(args, settings, conn) -> int:
     `--mark ACC [ACC ...]` prints nothing and marks exactly those filings: the agent sends the digest
     itself and marks what it sent only once the send succeeded. Marking by accession number rather than
     re-querying keeps a filing routed between the two calls from being marked without being sent.
+
+    `--json` claims what it lists for DIGEST_CLAIM_MINUTES, so a second agent turn reading the digest
+    before the first one marks it gets only the filings routed since. Every path that sends, marks or
+    claims skips live claims and holds the digest lock while it does; a plain print shows everything.
     """
     now = datetime.now(UTC)
     if args.mark:
@@ -231,26 +238,36 @@ def cmd_digest(args, settings, conn) -> int:
                   file=sys.stderr)
             return 2
         return _mark_digested(conn, args.mark, now)
-    if not (args.send or args.mark is not None):
-        # A plain print or --json marks nothing, so a second reader can't make it deliver anything twice.
+    if not (args.send or args.json or args.mark is not None):
+        # A plain print marks and claims nothing, so a second reader can't make it deliver anything twice.
         return _digest(args, conn, now)
     from tape.lock import DigestBusy, digest_lock
 
-    # Held from the query to the mark, so a second sender can't read the rows this one hasn't marked yet.
+    # Held from the query to the mark or claim, so a second reader can't take the rows this one hasn't
+    # recorded yet.
     try:
         with digest_lock(settings.db_path):
-            return _digest(args, conn, now)
+            return _digest(args, conn, now, claimed_after=now - timedelta(minutes=DIGEST_CLAIM_MINUTES))
     except DigestBusy:
+        if args.json:
+            # An empty list would read as a quiet day; the agent should try again once the send is done.
+            print("error: another tape digest is sending the digest; nothing listed; try again in a minute",
+                  file=sys.stderr)
+            return 1
         # Not a failure: the filings are going out with the other send, so this run has nothing to do.
         log.warning("digest already being sent by another tape digest; nothing printed or sent")
         return 0
 
 
-def _digest(args, conn, now: datetime) -> int:
-    rows = db.digest_since(conn, (now - timedelta(hours=args.hours)).isoformat())
+def _digest(args, conn, now: datetime, claimed_after: datetime | None = None) -> int:
+    rows = db.digest_since(conn, (now - timedelta(hours=args.hours)).isoformat(),
+                           None if claimed_after is None else claimed_after.isoformat())
     if args.json:
         # For the agent, which formats and sends the digest itself and then needs the accession
-        # numbers of exactly what it sent to mark them.
+        # numbers of exactly what it sent to mark them. Claimed before printing, so a second turn
+        # reading now can't be handed the same filings.
+        with db.transaction(conn):
+            db.claim_digest(conn, (r["accession_no"] for r in rows), now.strftime("%Y-%m-%dT%H:%M:%SZ"))
         text = json.dumps([{**dict(r), "briefed": bool(r["briefed"])} for r in rows], indent=2)
     else:
         text = format_digest(rows, None if args.hours == DIGEST_LOOKBACK_HOURS else args.hours, now)
