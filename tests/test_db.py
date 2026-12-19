@@ -448,6 +448,23 @@ def test_mark_after_a_claim_marks_as_before(conn):
     assert _listed(conn, "2026-11-13T00:00:00Z") == []
 
 
+def test_held_by_claims_counts_only_what_a_live_claim_hides(conn):
+    since = "2026-11-10T00:00:00Z"
+    live = _routed(conn, 1, "2026-11-12T15:00:00-05:00")
+    expired = _routed(conn, 2, "2026-11-12T15:30:00-05:00")
+    _routed(conn, 3, "2026-11-12T16:00:00-05:00")  # never claimed
+    sent = _routed(conn, 4, "2026-11-12T16:30:00-05:00")
+    old = _routed(conn, 5, "2026-11-01T12:00:00-04:00")  # before the lookback
+    db.claim_digest(conn, [expired], "2026-11-12T22:00:00Z")
+    db.claim_digest(conn, [live, sent, old], "2026-11-12T23:00:00Z")
+    db.mark_digested(conn, [sent], "2026-11-12T23:01:00Z")
+
+    # Compared as instants: 17:50 ET is 22:50Z, after the expired claim and before the live one.
+    assert db.held_by_claims(conn, since, "2026-11-12T17:50:00-05:00") == 1
+    assert len(_listed(conn)) - len(_listed(conn, "2026-11-12T17:50:00-05:00")) == 1
+    assert db.held_by_claims(conn, since, "2026-11-12T23:00:00Z") == 0
+
+
 def test_migration_leaves_existing_routes_unreported(tmp_path):
     path = tmp_path / "old.db"
     with closing(db.connect(path)) as conn:

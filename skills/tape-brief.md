@@ -55,7 +55,9 @@ filings it routed `now`. Do not re-score or second-guess the routing.
 At the 6:00 pm ET run, also send the evening digest:
 
 1. Run `tape digest --json`. It prints a JSON list of the filings to report, most material first.
-   If the list is empty, send one line: "Tape digest: nothing material today."
+   If the list is empty, send one line: "Tape digest: nothing material today." But if it also
+   printed a line starting `note:` saying filings are being sent by another tape digest, another
+   turn is already sending tonight's digest: send nothing and stop.
 2. Otherwise send them as one Telegram message: a header line "Tape digest: N filings worth a
    look", then one line per filing in the order given: materiality to one decimal, ticker (or
    company), event, direction in parentheses, and the `url`. Start the line with "[briefed] " when

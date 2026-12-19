@@ -793,6 +793,24 @@ def claim_digest(conn: sqlite3.Connection, accessions: Iterable[str], at_iso: st
     )
 
 
+def held_by_claims(conn: sqlite3.Connection, since_iso: str, claimed_after: str) -> int:
+    """Filings `digest_since(since_iso)` would list but `digest_since(since_iso, claimed_after)` leaves out:
+    another reader claimed them after `claimed_after` and is still sending them. Lets a reader whose list
+    came back empty tell "nothing to report" from "someone else is reporting it".
+    """
+    row = conn.execute(
+        """
+        SELECT COUNT(*) AS n
+        FROM briefs b JOIN filings f USING (accession_no) JOIN scores s USING (accession_no)
+        WHERE b.route IN ('now', 'digest') AND b.digested_at IS NULL
+          AND julianday(f.accepted_at) >= julianday(?)
+          AND julianday(b.digest_claimed_at) > julianday(?)
+        """,
+        (since_iso, claimed_after),
+    ).fetchone()
+    return int(row["n"])
+
+
 def undigested_counts(conn: sqlite3.Connection, since_iso: str, window_hours: float) -> tuple[int, int]:
     """Filings routed 'now' or 'digest' that no digest has reported yet, as (inside, outside): those EDGAR
     accepted at or after `since_iso`, which `digest_since` with the same bound still lists, and older ones
