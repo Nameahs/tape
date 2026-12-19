@@ -150,6 +150,10 @@ class Stats:
     digest_window_hours: int | None = None
     undigested: int = 0
     undigested_expired: int = 0
+    # Of the undigested, those a reader claimed (tape digest --json) over the claim window ago and never marked:
+    # the agent sent or dropped them but its --mark didn't land, so each digest lists them again. Counted only
+    # when collect() is given the claim window.
+    unmarked_claims: int = 0
     # Filings in the window whose text came from a body or exhibit cut off at the download deadline or the size
     # cap, so their scores may have missed what came after the cut.
     truncated: int = 0
@@ -161,7 +165,7 @@ class Stats:
 
 def collect(conn: sqlite3.Connection, days: int = 7, today: date | None = None, *,
             digest_window_hours: int | None = None, now: datetime | None = None,
-            run_in_progress: bool = False) -> Stats:
+            run_in_progress: bool = False, digest_claim_minutes: int | None = None) -> Stats:
     """Filings, scores and routes for the last `days` days (today included), bucketed by EDGAR's
     acceptance date in Eastern time so a filing lands on the day the market saw it.
 
@@ -176,6 +180,9 @@ def collect(conn: sqlite3.Connection, days: int = 7, today: date | None = None, 
     hours before `now` (the digest's lookback), so a delivery outage that outlasts it doesn't drop
     filings silently. Backfilled history, scored after it had already left that window, is not counted as
     dropped (see db.undigested_counts).
+
+    With `digest_claim_minutes`, also counts filings whose digest claim is older than that and still unmarked
+    (db.stale_digest_claims), so a digest task that never runs --mark doesn't read as an ordinary backlog.
     """
     if days < 1:
         raise ValueError("days must be at least 1")
@@ -212,6 +219,9 @@ def collect(conn: sqlite3.Connection, days: int = 7, today: date | None = None, 
     if digest_window_hours is not None:
         cutoff = now - timedelta(hours=digest_window_hours)
         undigested, expired = db.undigested_counts(conn, cutoff.isoformat(), digest_window_hours)
+    unmarked_claims = 0
+    if digest_claim_minutes is not None:
+        unmarked_claims = db.stale_digest_claims(conn, (now - timedelta(minutes=digest_claim_minutes)).isoformat())
     return Stats(days=[buckets[k] for k in sorted(buckets)], spend_usd=float(spend["cost"]), calls=int(spend["n"]),
                  cost_unknown=int(spend["unknown"]),
                  given_up=len(db.given_up(conn)), fetch_given_up=len(db.fetch_given_up(conn)),
@@ -221,6 +231,7 @@ def collect(conn: sqlite3.Connection, days: int = 7, today: date | None = None, 
                  last_error=last_error["error"] if last_error else None,
                  last_pass_at=datetime.fromisoformat(last_pass["started_at"]) if last_pass else None, now=now,
                  digest_window_hours=digest_window_hours, undigested=undigested, undigested_expired=expired,
+                 unmarked_claims=unmarked_claims,
                  truncated=truncated, cut_at_deadline=cut_at_deadline)
 
 
@@ -296,6 +307,11 @@ def format_stats(s: Stats) -> str:
             line += (f"; {s.undigested_expired:,} older than the {s.digest_window_hours}h digest window will not "
                      "be reported (tape digest --hours N catches up)")
         lines.append(line)
+    if s.unmarked_claims:
+        lines.append(
+            f"{s.unmarked_claims:,} filing(s) handed to the agent's digest but never marked; check that the digest "
+            "task runs tape digest --mark"
+        )
     return "\n".join(lines)
 
 

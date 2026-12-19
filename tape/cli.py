@@ -323,7 +323,8 @@ def cmd_stats(args, settings, conn) -> int:
 
     # A backfill can run for hours; while it holds the lock its open run isn't a crash.
     print(format_stats(collect(conn, args.days, digest_window_hours=DIGEST_LOOKBACK_HOURS,
-                               run_in_progress=is_locked(settings.db_path))))
+                               run_in_progress=is_locked(settings.db_path),
+                               digest_claim_minutes=DIGEST_CLAIM_MINUTES)))
     return 0
 
 

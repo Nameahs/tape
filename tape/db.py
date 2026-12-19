@@ -818,6 +818,25 @@ def undigested_counts(conn: sqlite3.Connection, since_iso: str, window_hours: fl
     return int(row["inside"]), int(row["outside"])
 
 
+def stale_digest_claims(conn: sqlite3.Connection, claimed_before_iso: str) -> int:
+    """Routed filings a reader claimed at or before `claimed_before_iso` (see `claim_digest`) and never
+    marked: the claim expired with no `mark_digested`. A reader that sends the digest but whose mark keeps
+    failing leaves these behind, and every later digest lists them again once the claim lapses.
+
+    Unlike `undigested_counts` there is no acceptance bound: a filing claimed and never marked is worth
+    reporting however old it is.
+    """
+    row = conn.execute(
+        """
+        SELECT COUNT(*) AS n FROM briefs
+        WHERE route IN ('now', 'digest') AND digested_at IS NULL
+          AND digest_claimed_at IS NOT NULL AND julianday(digest_claimed_at) <= julianday(?)
+        """,
+        (claimed_before_iso,),
+    ).fetchone()
+    return int(row["n"])
+
+
 def digest_routed(conn: sqlite3.Connection, accessions: Iterable[str]) -> set[str]:
     """Those of `accessions` routed 'now' or 'digest', the filings a digest can list, marked or not."""
     return {

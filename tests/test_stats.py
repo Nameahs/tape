@@ -393,6 +393,54 @@ def test_undigested_counts_are_skipped_without_a_digest_window(conn):
     assert (s.undigested, s.undigested_expired) == (0, 0)
 
 
+def _claim(conn, n, claimed_at):
+    db.claim_digest(conn, [make_filing(n).accession_no], claimed_at.isoformat())
+    conn.commit()
+
+
+def test_expired_unmarked_digest_claims_are_counted_apart_from_the_backlog(conn):
+    for n in (1, 2, 3, 4):
+        _routed(conn, n, "2026-10-16T10:30:00-04:00")
+    _claim(conn, 1, NOW - timedelta(minutes=11))  # claimed, expired, never marked
+    _claim(conn, 2, NOW - timedelta(minutes=9))   # a turn is still sending it
+    _claim(conn, 3, NOW - timedelta(minutes=11))
+    db.mark_digested(conn, [make_filing(3).accession_no], NOW.isoformat())  # claimed and marked
+    conn.commit()
+    # Filing 4 was never claimed: an ordinary backlog.
+
+    s = collect(conn, days=1, today=TODAY, digest_window_hours=120, now=NOW, digest_claim_minutes=10)
+
+    assert s.unmarked_claims == 1
+    assert s.undigested == 3
+    assert format_stats(s).splitlines()[-1] == (
+        "1 filing(s) handed to the agent's digest but never marked; check that the digest task runs "
+        "tape digest --mark"
+    )
+
+
+def test_no_unmarked_claims_line_without_stale_claims_or_a_claim_window(conn):
+    _routed(conn, 1, "2026-10-16T10:30:00-04:00")
+    _claim(conn, 1, NOW - timedelta(minutes=11))
+
+    s = collect(conn, days=1, today=TODAY, digest_window_hours=120, now=NOW)
+    assert s.unmarked_claims == 0
+    assert "never marked" not in format_stats(s)
+
+    s = collect(conn, days=1, today=TODAY, digest_window_hours=120, now=NOW, digest_claim_minutes=15)
+    assert s.unmarked_claims == 0
+    assert "never marked" not in format_stats(s)
+
+
+def test_an_unmarked_claim_on_an_old_filing_is_still_counted(conn):
+    # Past the digest window, but the reader did hand it out: the mark is what's missing.
+    _routed(conn, 1, "2026-09-01T10:30:00-04:00")
+    _claim(conn, 1, NOW - timedelta(hours=2))
+
+    s = collect(conn, days=1, today=TODAY, digest_window_hours=120, now=NOW, digest_claim_minutes=10)
+
+    assert s.unmarked_claims == 1
+
+
 def test_last_pass_is_never_without_any_pass(conn):
     # A backfill is run by hand, so it says nothing about whether the schedule is firing.
     db.finish_run(conn, db.start_run(conn, "backfill", started_at="2026-10-16T10:30:00Z"))
