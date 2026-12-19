@@ -4,6 +4,7 @@ import sqlite3
 import sys
 from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -492,6 +493,20 @@ def test_digest_json_while_a_send_holds_the_lock_lists_nothing_and_says_so(tmp_p
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "try again" in captured.err
+
+
+def test_skill_tells_the_agent_what_to_do_when_the_digest_is_busy(tmp_path, monkeypatch, capsys):
+    # The skill matches the busy line by its prefix; if the CLI rewords it, the agent stops recognising it.
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    _seed(path)
+    with digest_lock(path):
+        assert main(["digest", "--json"]) == 1
+    err = capsys.readouterr().err
+    skill = (Path(__file__).resolve().parent.parent / "skills" / "tape-brief.md").read_text()
+    prefix = "error: another tape digest is sending the digest"
+    assert err.startswith(prefix)
+    assert f"`{prefix}`" in skill
 
 
 def test_digest_send_releases_the_lock_after_a_failed_send(tmp_path, monkeypatch, capsys):

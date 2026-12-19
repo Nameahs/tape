@@ -58,6 +58,10 @@ At the 6:00 pm ET run, also send the evening digest:
    If the list is empty, send one line: "Tape digest: nothing material today." But if it also
    printed a line starting `note:` saying filings are being sent by another tape digest, another
    turn is already sending tonight's digest: send nothing and stop.
+   If it exits 1 with a line starting `error: another tape digest is sending the digest`, a
+   script is mid-send. Wait about a minute and run `tape digest --json` once more. If it is still
+   busy, send one line, "Tape digest: already being sent", and stop: don't send a digest or mark
+   anything, since the other send marks what it delivers.
 2. Otherwise send them as one Telegram message: a header line "Tape digest: N filings worth a
    look", then one line per filing in the order given: materiality to one decimal, ticker (or
    company), event, direction in parentheses, and the `url`. Start the line with "[briefed] " when
