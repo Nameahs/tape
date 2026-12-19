@@ -260,8 +260,17 @@ def cmd_digest(args, settings, conn) -> int:
 
 
 def _digest(args, conn, now: datetime, claimed_after: datetime | None = None) -> int:
-    rows = db.digest_since(conn, (now - timedelta(hours=args.hours)).isoformat(),
-                           None if claimed_after is None else claimed_after.isoformat())
+    since = (now - timedelta(hours=args.hours)).isoformat()
+    rows = db.digest_since(conn, since, None if claimed_after is None else claimed_after.isoformat())
+    held = 0 if claimed_after is None else db.held_by_claims(conn, since, claimed_after.isoformat())
+    if held:
+        # Another turn is sending these. Without saying so, an empty list here reads as a quiet day, and
+        # a "nothing material" message would land next to the digest that turn is sending.
+        print(f"note: {held} {'filing is' if held == 1 else 'filings are'} being sent by another tape digest; "
+              "not listed here", file=sys.stderr)
+        if args.send and not rows:
+            log.warning("digest not sent: every filing to report is claimed by another tape digest")
+            return 0
     if args.json:
         # For the agent, which formats and sends the digest itself and then needs the accession
         # numbers of exactly what it sent to mark them. Claimed before printing, so a second turn

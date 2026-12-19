@@ -1834,6 +1834,44 @@ def test_digest_send_skips_filings_an_agent_turn_has_claimed(tmp_path, monkeypat
     assert _digested(path)[claimed] is None
 
 
+def test_json_digest_says_when_another_turn_holds_what_it_left_out(tmp_path, monkeypatch, capsys):
+    # A retried job reading while the first turn sends: an empty list alone would read as a quiet day.
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    _route(path, 1, 3.4)
+    _route(path, 2, 3.2)
+    assert _json_digest(capsys) and capsys.readouterr().err == ""
+
+    assert main(["digest", "--json"]) == 0
+    out, err = capsys.readouterr()
+    assert json.loads(out) == []
+    assert err == "note: 2 filings are being sent by another tape digest; not listed here\n"
+
+    fresh = _route(path, 3, 3.0)
+    assert main(["digest", "--json"]) == 0
+    out, err = capsys.readouterr()
+    assert [r["accession_no"] for r in json.loads(out)] == [fresh]
+    assert "note: 2 filings" in err
+
+    _age_claims(path, DIGEST_CLAIM_MINUTES + 1)
+    assert len(_json_digest(capsys)) == 3
+    assert capsys.readouterr().err == ""
+
+
+def test_digest_send_sends_nothing_when_every_filing_is_claimed(tmp_path, monkeypatch, capsys, caplog):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    claimed = _route(path, 1, 3.4)
+    assert _json_digest(capsys) == [claimed]
+
+    sent = []
+    assert _send_digest(monkeypatch, sent.append) == 0
+    assert sent == []  # not a "nothing material today" next to the agent's digest
+    assert "note: 1 filing is being sent" in capsys.readouterr().err
+    assert "claimed by another tape digest" in caplog.text
+    assert _digested(path)[claimed] is None
+
+
 def test_stats_counts_claimed_but_unmarked_filings_as_unreported(tmp_path, monkeypatch, capsys):
     from tape.stats import collect
 
