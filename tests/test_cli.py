@@ -1845,6 +1845,27 @@ def test_stats_counts_claimed_but_unmarked_filings_as_unreported(tmp_path, monke
         assert collect(conn, 7, digest_window_hours=DIGEST_LOOKBACK_HOURS).undigested == 1
 
 
+def test_stats_flags_a_digest_claim_that_expired_without_a_mark(tmp_path, monkeypatch, capsys):
+    # The agent read the digest and sent it, but its --mark call never ran.
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    acc = _route(path, 1, 3.4)
+    assert _json_digest(capsys) == [acc]
+    line = "1 filing(s) handed to the agent's digest but never marked"
+
+    assert main(["stats"]) == 0
+    assert line not in capsys.readouterr().out  # still inside the claim window
+
+    _age_claims(path, DIGEST_CLAIM_MINUTES + 1)
+    assert main(["stats"]) == 0
+    assert line in capsys.readouterr().out
+
+    assert main(["digest", "--mark", acc]) == 0
+    capsys.readouterr()
+    assert main(["stats"]) == 0
+    assert "never marked" not in capsys.readouterr().out
+
+
 def test_digest_json_cannot_be_sent(capsys):
     with pytest.raises(SystemExit):
         main(["digest", "--json", "--send"])
