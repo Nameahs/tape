@@ -42,7 +42,9 @@ once its message is sent, marks exactly those with `tape digest --mark ACC [ACC 
 send marks nothing and a filing routed while the agent was sending stays for the next digest.
 `--json` also claims what it lists for ten minutes, so a second turn reading the digest before the
 first one marks it (a retried job, or a manual "send the digest") gets only the filings routed since,
-and `--send` skips them too. A turn that dies before `--mark` only delays its filings: the claim
+and `--send` skips them too. Either way the filings left out for a live claim are counted on a
+`note:` line on stderr, and a `--send` with nothing else to report sends nothing rather than "nothing
+material today" next to the other turn's digest. A turn that dies before `--mark` only delays its filings: the claim
 expires and the next digest lists them again. If a script `--send` is mid-delivery, `--json` exits 1
 with "try again in a minute" on stderr rather than print an empty list that looks like a quiet day.
 Filings accepted more than five days ago are left out (`--hours` changes that), so a reroute or a
