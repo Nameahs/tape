@@ -30,6 +30,9 @@ DIGEST_LOOKBACK_HOURS = 120
 # How long filings handed out by `tape digest --json` stay hidden from the next reader. Long enough for an
 # agent turn to format, send and mark them; short enough that one that died only delays them a little.
 DIGEST_CLAIM_MINUTES = 10
+# How long filings handed out by `tape pending --claim` stay hidden from the next claimer: time for an agent
+# turn to write, send and save a few briefs. A turn that dies only holds its filings back this long.
+BRIEF_CLAIM_MINUTES = 10
 
 
 def _edgar(settings: Settings):
@@ -129,9 +132,35 @@ def cmd_reroute(args, settings, conn) -> int:
 def cmd_pending(args, settings, conn) -> int:
     """Filings routed 'now' that still need a brief, as JSON for the agent. Only filings accepted in the
     last --max-age-hours are listed, so a backfill or reroute doesn't send old filings out as news.
+
+    `--claim` hands what it lists to this turn for BRIEF_CLAIM_MINUTES: a second turn claiming inside that
+    window gets only the filings nobody is briefing, so the same filing isn't sent twice. A plain listing
+    claims nothing, so looking at the queue by hand never holds a filing back from the agent.
     """
-    since = (datetime.now(UTC) - timedelta(hours=args.max_age_hours)).isoformat()
-    rows = [dict(r) for r in db.pending_briefs(conn, since)]
+    now = datetime.now(UTC)
+    since = (now - timedelta(hours=args.max_age_hours)).isoformat()
+    if not args.claim:
+        print(json.dumps([dict(r) for r in db.pending_briefs(conn, since)], indent=2))
+        return 0
+    from tape.lock import PendingBusy, pending_lock
+
+    claimed_after = (now - timedelta(minutes=BRIEF_CLAIM_MINUTES)).isoformat()
+    try:
+        # Held from the query to the claim, so two turns can't both read a filing before either claims it.
+        with pending_lock(settings.db_path):
+            rows = [dict(r) for r in db.pending_briefs(conn, since, claimed_after)]
+            held = db.held_by_brief_claims(conn, since, claimed_after)
+            with db.transaction(conn):
+                db.claim_briefs(conn, (r["accession_no"] for r in rows), now.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    except PendingBusy:
+        # An empty list would read as nothing to brief; the agent should just ask again.
+        print("error: another tape pending is claiming filings; nothing listed; try again in a minute",
+              file=sys.stderr)
+        return 1
+    if held:
+        # Without this an empty list reads as a quiet hour while another turn is briefing.
+        print(f"note: {held} {'filing is' if held == 1 else 'filings are'} being briefed by another turn; "
+              "not listed here", file=sys.stderr)
     print(json.dumps(rows, indent=2))
     return 0
 
@@ -589,6 +618,9 @@ def build_parser() -> argparse.ArgumentParser:
     pe = sub.add_parser("pending", help="recent filings waiting for a brief (JSON)")
     pe.add_argument("--max-age-hours", type=_hours, default=24,
                     help="skip filings EDGAR accepted longer ago than this (default 24)")
+    pe.add_argument("--claim", action="store_true",
+                    help=f"hold what is listed for {BRIEF_CLAIM_MINUTES} minutes so another turn skips it "
+                         "(for the agent)")
     pe.set_defaults(fn=cmd_pending)
     br = sub.add_parser("brief", help="save a brief written by the agent")
     br.add_argument("accession_no", type=_accession)

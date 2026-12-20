@@ -14,6 +14,7 @@ import respx
 
 from tape import db
 from tape.cli import (
+    BRIEF_CLAIM_MINUTES,
     DIGEST_CLAIM_MINUTES,
     DIGEST_LOOKBACK_HOURS,
     EXIT_TEMPFAIL,
@@ -27,7 +28,7 @@ from tape.cli import (
 from tape.edgar import FEED_URL, EdgarBlockedError
 from tape.evaluate import PRICE_LOOKBACK_DAYS
 from tape.holidays import nyse_sessions
-from tape.lock import digest_lock, pipeline_lock
+from tape.lock import digest_lock, pending_lock, pipeline_lock
 from tape.notify import API
 from tests.conftest import make_filing, make_score
 
@@ -77,6 +78,81 @@ def test_pending_skips_old_filings(tmp_path, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out) == []
     assert main(["pending", "--max-age-hours", "100000"]) == 0
     assert [p["accession_no"] for p in json.loads(capsys.readouterr().out)] == [old.accession_no]
+
+
+def test_pending_claim_hides_filings_from_a_second_turn(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    acc = _seed(path)
+
+    assert main(["pending", "--claim"]) == 0
+    first = capsys.readouterr()
+    assert [p["accession_no"] for p in json.loads(first.out)] == [acc]
+    assert first.err == ""
+
+    assert main(["pending", "--claim"]) == 0
+    second = capsys.readouterr()
+    assert json.loads(second.out) == []
+    assert second.err == "note: 1 filing is being briefed by another turn; not listed here\n"
+
+    # A plain listing still shows it, and claims nothing.
+    assert main(["pending"]) == 0
+    assert [p["accession_no"] for p in json.loads(capsys.readouterr().out)] == [acc]
+
+
+def test_pending_without_claim_leaves_filings_for_the_agent(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    acc = _seed(path)
+
+    main(["pending"])
+    capsys.readouterr()
+    assert main(["pending", "--claim"]) == 0
+    assert [p["accession_no"] for p in json.loads(capsys.readouterr().out)] == [acc]
+
+
+def test_pending_claim_expires(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    acc = _seed(path)
+    stale = (datetime.now(UTC) - timedelta(minutes=BRIEF_CLAIM_MINUTES + 1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with closing(db.connect(path)) as conn, db.transaction(conn):
+        db.claim_briefs(conn, [acc], stale)
+
+    assert main(["pending", "--claim"]) == 0
+    out = capsys.readouterr()
+    assert [p["accession_no"] for p in json.loads(out.out)] == [acc]
+    assert out.err == ""
+
+
+def test_pending_claim_then_brief_drops_the_filing(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    acc = _seed(path)
+
+    main(["pending", "--claim"])
+    assert main(["brief", acc, "--text", "Example Corp agreed to be acquired."]) == 0
+    capsys.readouterr()
+    assert main(["pending", "--claim"]) == 0
+    out = capsys.readouterr()
+    # Briefed, not held: no note about another turn.
+    assert json.loads(out.out) == []
+    assert out.err == ""
+
+
+def test_pending_claim_while_another_claims_lists_nothing(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    acc = _seed(path)
+
+    with pending_lock(path):
+        assert main(["pending", "--claim"]) == 1
+    out = capsys.readouterr()
+    assert out.out == ""
+    assert "another tape pending is claiming" in out.err
+    # Nothing was claimed, so the next turn still gets it.
+    assert main(["pending", "--claim"]) == 0
+    assert [p["accession_no"] for p in json.loads(capsys.readouterr().out)] == [acc]
 
 
 def test_pending_rejects_zero_max_age(capsys):
