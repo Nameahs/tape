@@ -91,7 +91,10 @@ days reaches the previous Friday across a Monday holiday. A daily index is dated
 8-K accepted after 5:30 pm appears in the next business day's index and is picked up a day later.
 A pass that thinks it missed something ends its summary with `gap`, and `tape stats` counts them.
 EDGAR is closed on federal holidays, which aren't the market's: it is closed on Columbus Day and Veterans
-Day and open on Good Friday. A backfill that finds no daily index for any other weekday logs a warning
+Day and open on Good Friday. It also closes when an executive order gives federal offices the day off
+(a Christmas Eve, a national day of mourning); those past days are in `FEDERAL_UNSCHEDULED_CLOSURES` in
+`tape/holidays.py`, and a new one belongs there, and in `NYSE_UNSCHEDULED_CLOSURES` if the market closed
+too. A backfill that finds no daily index for any other weekday logs a warning
 naming the date, ends its summary with `missing_days=N` and is counted in `tape stats` too. So does an
 index EDGAR still fails to serve (5xx, timeout) after retries: the backfill moves on to the next day, and
 only stops, with exit status 75, after 3 failed indexes in a row. The next morning's window retries the

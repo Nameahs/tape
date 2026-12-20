@@ -2,7 +2,7 @@ from datetime import date, timedelta
 
 import pytest
 
-from tape.holidays import is_federal_holiday, is_nyse_session, nyse_sessions
+from tape.holidays import FEDERAL_UNSCHEDULED_CLOSURES, is_federal_holiday, is_nyse_session, nyse_sessions
 
 # OPM's published federal holiday schedule for 2026, observed dates.
 HOLIDAYS_2026 = [
@@ -36,6 +36,18 @@ def test_matches_the_2026_schedule_exactly():
 ])
 def test_observance_rules(day):
     assert is_federal_holiday(day)
+
+
+@pytest.mark.parametrize("day", sorted(FEDERAL_UNSCHEDULED_CLOSURES))
+def test_executive_order_closures_are_federal_holidays(day):
+    assert day.weekday() < 5  # a closure on a weekend would be a mistyped date
+    assert is_federal_holiday(day)
+
+
+def test_executive_order_closures_are_only_the_listed_days():
+    # Christmas Eve is a closure only in the years an order gave it.
+    assert not is_federal_holiday(date(2026, 12, 24))
+    assert not is_federal_holiday(date(2023, 12, 26))
 
 
 @pytest.mark.parametrize("day", [

@@ -125,6 +125,18 @@ def test_backfill_does_not_count_a_weekend_or_a_quiet_day(conn, caplog):
 
 
 @respx.mock
+def test_backfill_does_not_count_an_executive_order_closure(conn, caplog):
+    # Christmas Eve 2025: federal offices closed by executive order, not under 5 U.S.C. 6103.
+    closed = respx.get("https://www.sec.gov/Archives/edgar/daily-index/2025/QTR4/form.20251224.idx").respond(404)
+    with caplog.at_level("INFO", logger="tape.pipeline"):
+        stats = backfill(conn, Edgar("ua", per_second=1000), FakeJev(), Settings(), days=1, end=date(2025, 12, 25))
+    assert closed.called
+    assert stats.missing_days == 0 and _runs(conn)[0]["missing_days"] == 0
+    assert "no daily index for 2025-12-24, a federal holiday" in caplog.text
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+
+@respx.mock
 def test_backfill_does_not_count_a_federal_holiday(conn, caplog):
     # Columbus Day: the market is open, EDGAR is closed.
     holiday = respx.get(IDX.format("20261012")).respond(404)

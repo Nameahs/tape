@@ -2,7 +2,8 @@
 
 EDGAR follows the federal calendar, not the exchange's. It is closed on Columbus Day and Veterans Day,
 when the market trades, and open on Good Friday, when the market is shut. Unscheduled closures (a
-national day of mourning) can't be known ahead; past NYSE ones are listed in NYSE_UNSCHEDULED_CLOSURES.
+national day of mourning, a Christmas Eve given by executive order) can't be known ahead; past ones are
+listed in FEDERAL_UNSCHEDULED_CLOSURES and NYSE_UNSCHEDULED_CLOSURES.
 """
 
 from __future__ import annotations
@@ -16,6 +17,18 @@ MON, THU, SAT, SUN = 0, 3, 5, 6
 JUNETEENTH_FIRST_YEAR = 2021
 # NYSE first closed for it in 2022.
 NYSE_JUNETEENTH_FIRST_YEAR = 2022
+
+# Days federal offices, and EDGAR with them, closed by executive order outside 5 U.S.C. 6103. Without these,
+# a backfill over one counts it as a missing day and warns that its filings were not read, when there were none.
+FEDERAL_UNSCHEDULED_CLOSURES = frozenset([
+    date(2018, 12, 5),  # national day of mourning for George H. W. Bush
+    date(2018, 12, 24),  # Christmas Eve
+    date(2019, 12, 24),  # Christmas Eve
+    date(2020, 12, 24),  # Christmas Eve
+    date(2024, 12, 24),  # Christmas Eve
+    date(2025, 1, 9),  # national day of mourning for Jimmy Carter
+    date(2025, 12, 24), date(2025, 12, 26),  # Christmas Eve and the day after Christmas
+])
 
 # Days NYSE closed outside its holiday schedule. Without these, a known closure would look like a hole
 # in the price download and the filings around it would wait for a close that never comes.
@@ -63,8 +76,10 @@ def _holidays(year: int) -> frozenset[date]:
 
 
 def is_federal_holiday(day: date) -> bool:
-    """Whether `day` is the observed date of a federal holiday."""
-    return day in _holidays(day.year) or day in _holidays(day.year + 1)
+    """Whether federal offices were closed on `day`: the observed date of a holiday, or a past closure by
+    executive order."""
+    return (day in _holidays(day.year) or day in _holidays(day.year + 1)
+            or day in FEDERAL_UNSCHEDULED_CLOSURES)
 
 
 def _easter(year: int) -> date:
