@@ -28,6 +28,7 @@ FEDERAL_UNSCHEDULED_CLOSURES = frozenset([
     date(2024, 12, 24),  # Christmas Eve
     date(2025, 1, 9),  # national day of mourning for Jimmy Carter
     date(2025, 12, 24), date(2025, 12, 26),  # Christmas Eve and the day after Christmas
+    date(2026, 12, 24),  # Christmas Eve (Executive Order 14444)
 ])
 
 # Days NYSE closed outside its holiday schedule. Without these, a known closure would look like a hole
