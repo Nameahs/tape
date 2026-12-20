@@ -155,6 +155,57 @@ def test_pending_claim_while_another_claims_lists_nothing(tmp_path, monkeypatch,
     assert [p["accession_no"] for p in json.loads(capsys.readouterr().out)] == [acc]
 
 
+def _seed_many(path, n):
+    """`n` filings routed now, scores 4.0, 4.1, ...; returns their accession numbers, most material first."""
+    with closing(db.connect(path)) as conn, db.transaction(conn):
+        accs = []
+        for i in range(n):
+            f = make_filing(i + 1, accepted_at="2999-01-01T09:00:00-05:00")
+            db.upsert_filing(conn, f)
+            db.upsert_score(conn, make_score(f.accession_no, 4.0 + i / 10))
+            db.set_route(conn, f.accession_no, "now")
+            accs.append(f.accession_no)
+    return accs[::-1]
+
+
+def test_pending_claim_limit_claims_only_what_it_lists(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    accs = _seed_many(path, 7)
+
+    assert main(["pending", "--claim", "--limit", "5"]) == 0
+    first = capsys.readouterr()
+    assert [p["accession_no"] for p in json.loads(first.out)] == accs[:5]
+    assert first.err == "note: 2 more filings waiting for a brief; not listed here (--limit 5)\n"
+
+    # The two left out were not claimed: the next turn gets them.
+    assert main(["pending", "--claim", "--limit", "5"]) == 0
+    second = capsys.readouterr()
+    assert [p["accession_no"] for p in json.loads(second.out)] == accs[5:]
+    assert second.err == "note: 5 filings are being briefed by another turn; not listed here\n"
+
+
+def test_pending_limit_without_claim(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    accs = _seed_many(path, 2)
+
+    assert main(["pending", "--limit", "1"]) == 0
+    out = capsys.readouterr()
+    assert [p["accession_no"] for p in json.loads(out.out)] == accs[:1]
+    assert out.err == "note: 1 more filing waiting for a brief; not listed here (--limit 1)\n"
+    # Under the limit: everything listed, no note.
+    assert main(["pending", "--limit", "5"]) == 0
+    out = capsys.readouterr()
+    assert [p["accession_no"] for p in json.loads(out.out)] == accs
+    assert out.err == ""
+
+
+def test_pending_rejects_zero_limit(capsys):
+    with pytest.raises(SystemExit):
+        main(["pending", "--limit", "0"])
+
+
 def test_pending_rejects_zero_max_age(capsys):
     with pytest.raises(SystemExit):
         main(["pending", "--max-age-hours", "0"])
