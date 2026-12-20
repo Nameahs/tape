@@ -3,7 +3,16 @@ import sys
 
 import pytest
 
-from tape.lock import DigestBusy, PipelineBusy, digest_lock, is_locked, lock_path, pipeline_lock
+from tape.lock import (
+    DigestBusy,
+    PendingBusy,
+    PipelineBusy,
+    digest_lock,
+    is_locked,
+    lock_path,
+    pending_lock,
+    pipeline_lock,
+)
 
 
 def test_lock_file_sits_next_to_the_database(tmp_path):
@@ -125,3 +134,19 @@ def test_digest_and_pipeline_locks_are_independent(tmp_path):
         assert is_locked(db_path)
     with digest_lock(db_path):
         assert not is_locked(db_path)
+
+
+def test_pending_lock_refuses_a_second_claimer(tmp_path):
+    db_path = tmp_path / "tape.db"
+    with pending_lock(db_path), pytest.raises(PendingBusy):
+        with pending_lock(db_path):
+            pass
+    with pending_lock(db_path):  # released once the first claimer is done
+        pass
+
+
+def test_pending_lock_is_independent_of_the_others(tmp_path):
+    # Claiming briefs mustn't wait on an hour-long pass or a digest send.
+    db_path = tmp_path / "tape.db"
+    with pipeline_lock(db_path), digest_lock(db_path), pending_lock(db_path):
+        pass

@@ -193,6 +193,12 @@ MIGRATIONS: list[str] = [
     """
     ALTER TABLE briefs ADD COLUMN digest_claimed_at TEXT;
     """,
+    # 17: when an agent's `tape pending` last handed the filing out to be briefed. Like the digest claim: the
+    # agent reads, sends and saves the brief in separate calls, so a second turn inside the claim window skips
+    # filings another turn is already briefing. NULL means unclaimed; an old claim just expires.
+    """
+    ALTER TABLE briefs ADD COLUMN brief_claimed_at TEXT;
+    """,
 ]
 
 # Failed scoring attempts before a filing is left out of unscored(). Few enough that a filing Jev always
@@ -710,16 +716,42 @@ def replace_cut_text(conn: sqlite3.Connection, f: Filing) -> Literal["full", "un
     return "full"
 
 
-def pending_briefs(conn: sqlite3.Connection, since_iso: str | None = None) -> list[sqlite3.Row]:
+def pending_briefs(conn: sqlite3.Connection, since_iso: str | None = None,
+                   claimed_after: str | None = None) -> list[sqlite3.Row]:
     """Filings routed 'now' with no brief yet (a blank brief_text, saved before briefs were checked,
     counts as none). With `since_iso`, only those EDGAR accepted at or after it:
     a backfill or reroute marks old filings 'now' too, and those are not news any more.
     Most material first, ties newest first and then by accession number, as in `digest_since`.
+
+    With `claimed_after`, filings `claim_briefs` handed out after that instant are left out too: another
+    turn is briefing them. Older claims have expired and no longer hide anything.
     """
-    return conn.execute(*_pending_briefs_query(since_iso)).fetchall()
+    return conn.execute(*_pending_briefs_query(since_iso, claimed_after)).fetchall()
 
 
-def _pending_briefs_query(since_iso: str | None) -> tuple[str, tuple[str, ...]]:
+def claim_briefs(conn: sqlite3.Connection, accessions: Iterable[str], at_iso: str) -> int:
+    """Record that these filings were just handed to a turn to brief, so `pending_briefs` with a
+    `claimed_after` before `at_iso` skips them. Filings that already have a brief are left alone, and a new
+    claim replaces an expired one. Returns how many were claimed.
+    """
+    return sum(
+        conn.execute(
+            "UPDATE briefs SET brief_claimed_at = ? WHERE accession_no = ?"
+            " AND trim(COALESCE(brief_text, ''), ' ' || char(9, 10, 13)) = ''",
+            (at_iso, acc),
+        ).rowcount
+        for acc in accessions
+    )
+
+
+def held_by_brief_claims(conn: sqlite3.Connection, since_iso: str | None, claimed_after: str) -> int:
+    """Filings `pending_briefs(since_iso)` would list but `pending_briefs(since_iso, claimed_after)` leaves
+    out: another turn claimed them after `claimed_after` and is still briefing them."""
+    return len(pending_briefs(conn, since_iso)) - len(pending_briefs(conn, since_iso, claimed_after))
+
+
+def _pending_briefs_query(since_iso: str | None,
+                          claimed_after: str | None = None) -> tuple[str, tuple[str, ...]]:
     # The date filter is added only when asked for. Written as `? IS NULL OR julianday(...) >= ...`
     # it kept SQLite from seeking on idx_filings_accepted_jd, so every pass walked the whole history
     # of 'now' routes instead of just the window.
@@ -732,12 +764,18 @@ def _pending_briefs_query(since_iso: str | None) -> tuple[str, tuple[str, ...]]:
     if since_iso is not None:
         since_clause, params = "AND julianday(f.accepted_at) >= julianday(?)", (since_iso,)
         source = "filings f CROSS JOIN briefs b USING (accession_no)"
+    claim_clause = ""
+    if claimed_after is not None:
+        claim_clause = ("AND (b.brief_claimed_at IS NULL"
+                        " OR julianday(b.brief_claimed_at) <= julianday(?))")
+        params += (claimed_after,)
     sql = f"""
         SELECT f.accession_no, f.ticker, f.company, f.items, f.accepted_at, f.url,
                s.materiality, s.event, s.direction, s.surprise, s.materiality_confidence
         FROM {source} JOIN scores s USING (accession_no)
         WHERE b.route = 'now' AND trim(COALESCE(b.brief_text, ''), ' ' || char(9, 10, 13)) = ''
           {since_clause}
+          {claim_clause}
         ORDER BY s.materiality DESC, julianday(f.accepted_at) DESC, f.accession_no
         """
     return sql, params
@@ -849,6 +887,22 @@ def stale_digest_claims(conn: sqlite3.Connection, claimed_before_iso: str) -> in
         SELECT COUNT(*) AS n FROM briefs
         WHERE route IN ('now', 'digest') AND digested_at IS NULL
           AND digest_claimed_at IS NOT NULL AND julianday(digest_claimed_at) <= julianday(?)
+        """,
+        (claimed_before_iso,),
+    ).fetchone()
+    return int(row["n"])
+
+
+def stale_brief_claims(conn: sqlite3.Connection, claimed_before_iso: str) -> int:
+    """Filings routed 'now' that a turn claimed at or before `claimed_before_iso` (see `claim_briefs`) and
+    still have no brief saved: the turn died, or sent the brief and its `tape brief` never landed. Either
+    way the next `tape pending --claim` hands the filing out again once the claim lapses.
+    """
+    row = conn.execute(
+        """
+        SELECT COUNT(*) AS n FROM briefs
+        WHERE route = 'now' AND trim(COALESCE(brief_text, ''), ' ' || char(9, 10, 13)) = ''
+          AND brief_claimed_at IS NOT NULL AND julianday(brief_claimed_at) <= julianday(?)
         """,
         (claimed_before_iso,),
     ).fetchone()

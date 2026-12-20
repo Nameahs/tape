@@ -1,5 +1,5 @@
-"""Process-wide locks on a store: one so two pipeline passes never work on it at once, and a separate
-one so two digest sends never deliver the same filings twice."""
+"""Process-wide locks on a store: one so two pipeline passes never work on it at once, and separate
+ones so two digest sends, or two agent turns claiming filings to brief, never take the same filings."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from pathlib import Path
 
 PIPELINE_SUFFIX = ".lock"
 DIGEST_SUFFIX = ".digest.lock"
+PENDING_SUFFIX = ".pending.lock"
 
 
 class LockBusy(Exception):
@@ -23,6 +24,10 @@ class PipelineBusy(LockBusy):
 
 class DigestBusy(LockBusy):
     """Another process is sending the digest for this store."""
+
+
+class PendingBusy(LockBusy):
+    """Another process is claiming filings to brief for this store."""
 
 
 def lock_path(db_path: Path, suffix: str = PIPELINE_SUFFIX) -> Path:
@@ -52,6 +57,17 @@ def digest_lock(db_path: Path) -> Iterator[None]:
     like it: a second sender gets DigestBusy at once rather than sending the same rows after the first.
     """
     with _flock(lock_path(Path(db_path), DIGEST_SUFFIX), DigestBusy):
+        yield
+
+
+@contextmanager
+def pending_lock(db_path: Path) -> Iterator[None]:
+    """Hold an exclusive lock on `<db>.pending.lock` while `tape pending --claim` reads and claims.
+
+    Held only for the query and the claim, not while the agent writes and sends its briefs, so it is
+    released in milliseconds; a second claimer gets PendingBusy rather than the same rows.
+    """
+    with _flock(lock_path(Path(db_path), PENDING_SUFFIX), PendingBusy):
         yield
 
 

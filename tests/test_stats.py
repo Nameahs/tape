@@ -441,6 +441,39 @@ def test_an_unmarked_claim_on_an_old_filing_is_still_counted(conn):
     assert s.unmarked_claims == 1
 
 
+def _claim_brief(conn, n, claimed_at):
+    db.claim_briefs(conn, [make_filing(n).accession_no], claimed_at.isoformat())
+    conn.commit()
+
+
+def test_expired_brief_claims_without_a_brief_are_counted(conn):
+    for n in (1, 2, 3, 4):
+        _routed(conn, n, "2026-10-16T10:30:00-04:00", route="now")
+    _claim_brief(conn, 1, NOW - timedelta(minutes=11))  # claimed, expired, never saved
+    _claim_brief(conn, 2, NOW - timedelta(minutes=9))   # a turn is still briefing it
+    _claim_brief(conn, 3, NOW - timedelta(minutes=11))
+    db.save_brief(conn, make_filing(3).accession_no, "Example Corp raised guidance.", NOW.isoformat())
+    conn.commit()
+    # Filing 4 was never claimed: just waiting for the next turn.
+
+    s = collect(conn, days=1, today=TODAY, now=NOW, brief_claim_minutes=10)
+
+    assert s.unsaved_brief_claims == 1
+    assert format_stats(s).splitlines()[-1] == (
+        "1 filing(s) handed to the agent to brief but no brief saved; check that each brief sent is saved "
+        "with tape brief"
+    )
+
+
+def test_no_unsaved_brief_claims_line_without_a_claim_window(conn):
+    _routed(conn, 1, "2026-10-16T10:30:00-04:00", route="now")
+    _claim_brief(conn, 1, NOW - timedelta(minutes=11))
+
+    s = collect(conn, days=1, today=TODAY, now=NOW)
+    assert s.unsaved_brief_claims == 0
+    assert "no brief saved" not in format_stats(s)
+
+
 def test_last_pass_is_never_without_any_pass(conn):
     # A backfill is run by hand, so it says nothing about whether the schedule is firing.
     db.finish_run(conn, db.start_run(conn, "backfill", started_at="2026-10-16T10:30:00Z"))
