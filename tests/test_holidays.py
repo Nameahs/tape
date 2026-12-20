@@ -23,7 +23,8 @@ HOLIDAYS_2026 = [
 def test_matches_the_2026_schedule_exactly():
     start = date(2026, 1, 1)
     found = [d for d in (start + timedelta(days=i) for i in range(365)) if is_federal_holiday(d)]
-    assert found == HOLIDAYS_2026
+    # The statutory holidays, plus Christmas Eve, closed by executive order.
+    assert found == sorted([*HOLIDAYS_2026, date(2026, 12, 24)])
 
 
 @pytest.mark.parametrize("day", [
@@ -45,9 +46,15 @@ def test_executive_order_closures_are_federal_holidays(day):
 
 
 def test_executive_order_closures_are_only_the_listed_days():
-    # Christmas Eve is a closure only in the years an order gave it.
-    assert not is_federal_holiday(date(2026, 12, 24))
+    # An order closes the days it names and nothing around them.
+    assert not is_federal_holiday(date(2026, 12, 23))
     assert not is_federal_holiday(date(2023, 12, 26))
+
+
+def test_christmas_eve_2026_closes_edgar_but_not_the_exchange():
+    # Executive Order 14444 closed federal offices; NYSE trades that day with an early close.
+    assert is_federal_holiday(date(2026, 12, 24))
+    assert is_nyse_session(date(2026, 12, 24))
 
 
 @pytest.mark.parametrize("day", [
