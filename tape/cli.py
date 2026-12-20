@@ -129,6 +129,16 @@ def cmd_reroute(args, settings, conn) -> int:
     return 0
 
 
+def _limit_pending(rows: list[dict], limit: int | None) -> list[dict]:
+    """The first `limit` of `rows` (already most material first), noting on stderr how many were left out."""
+    if limit is None or len(rows) <= limit:
+        return rows
+    left = len(rows) - limit
+    print(f"note: {left} more {'filing' if left == 1 else 'filings'} waiting for a brief; not listed here "
+          f"(--limit {limit})", file=sys.stderr)
+    return rows[:limit]
+
+
 def cmd_pending(args, settings, conn) -> int:
     """Filings routed 'now' that still need a brief, as JSON for the agent. Only filings accepted in the
     last --max-age-hours are listed, so a backfill or reroute doesn't send old filings out as news.
@@ -136,11 +146,16 @@ def cmd_pending(args, settings, conn) -> int:
     `--claim` hands what it lists to this turn for BRIEF_CLAIM_MINUTES: a second turn claiming inside that
     window gets only the filings nobody is briefing, so the same filing isn't sent twice. A plain listing
     claims nothing, so looking at the queue by hand never holds a filing back from the agent.
+
+    `--limit N` lists, and claims, only the N most material; a turn that briefs at most N then doesn't hold
+    back filings it will never brief. How many were left out goes on a `note:` line.
     """
     now = datetime.now(UTC)
     since = (now - timedelta(hours=args.max_age_hours)).isoformat()
     if not args.claim:
-        print(json.dumps([dict(r) for r in db.pending_briefs(conn, since)], indent=2))
+        rows = [dict(r) for r in db.pending_briefs(conn, since)]
+        rows = _limit_pending(rows, args.limit)
+        print(json.dumps(rows, indent=2))
         return 0
     from tape.lock import PendingBusy, pending_lock
 
@@ -149,6 +164,8 @@ def cmd_pending(args, settings, conn) -> int:
         # Held from the query to the claim, so two turns can't both read a filing before either claims it.
         with pending_lock(settings.db_path):
             rows = [dict(r) for r in db.pending_briefs(conn, since, claimed_after)]
+            # Cut before claiming: what is left out stays free for the next turn.
+            rows = _limit_pending(rows, args.limit)
             held = db.held_by_brief_claims(conn, since, claimed_after)
             with db.transaction(conn):
                 db.claim_briefs(conn, (r["accession_no"] for r in rows), now.strftime("%Y-%m-%dT%H:%M:%SZ"))
@@ -622,6 +639,8 @@ def build_parser() -> argparse.ArgumentParser:
     pe.add_argument("--claim", action="store_true",
                     help=f"hold what is listed for {BRIEF_CLAIM_MINUTES} minutes so another turn skips it "
                          "(for the agent)")
+    pe.add_argument("--limit", type=_positive_int, default=None,
+                    help="list (and claim) only the N most material; the rest are counted on a note: line")
     pe.set_defaults(fn=cmd_pending)
     br = sub.add_parser("brief", help="save a brief written by the agent")
     br.add_argument("accession_no", type=_accession)
