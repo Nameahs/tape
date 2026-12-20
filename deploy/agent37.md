@@ -50,6 +50,13 @@ with "try again in a minute" on stderr rather than print an empty list that look
 Filings accepted more than five days ago are left out (`--hours` changes that), so a reroute or a
 long backfill doesn't flood the digest.
 
+Briefs work the same way. The skill reads `tape pending --claim`, which claims what it lists for ten
+minutes, so two overlapping turns (a retried job, or a manual "check Tape" during a scheduled run)
+don't both send the same filing. A plain `tape pending` claims nothing, so looking at the queue by
+hand never holds a filing back. A turn that dies before `tape brief` only delays its filings until the
+claim expires; `tape stats` counts claimed filings that never got a brief saved, which usually means
+the agent sends briefs but its `tape brief` call is failing.
+
 ## 4. Schedules (all times ET)
 
 | Schedule | Task given to the agent |

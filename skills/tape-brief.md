@@ -21,10 +21,15 @@ filings it routed `now`. Do not re-score or second-guess the routing.
    If `tape run` exits with status 2 and prints a line starting `error:`, a setting is missing or
    wrong. Report that line and stop; retrying won't help until the setting is fixed.
    If `tape run` instead exits with status 75 and prints one line starting `EDGAR`, EDGAR
-   could not be reached at all this run. Say so in one line, still run `tape pending` (earlier
+   could not be reached at all this run. Say so in one line, still run `tape pending --claim` (earlier
    filings may be waiting for a brief), and don't retry `tape run` yourself; the next scheduled
    run will.
-2. Run `tape pending`. It prints a JSON list. If the list is empty, stop: send nothing.
+2. Run `tape pending --claim`. It prints a JSON list and holds those filings for this run for ten
+   minutes, so another run going at the same time doesn't brief them too. If the list is empty, stop:
+   send nothing. A `note:` line saying filings are being briefed by another turn is not an error;
+   that run is sending them, so brief only what you were given.
+   If it exits 1 with a line starting `error: another tape pending is claiming`, wait a few seconds
+   and run `tape pending --claim` once more; if it is still busy, stop without sending anything.
    If it exits with status 2 and prints a line starting `error:`, report that line and stop.
 3. For each item, open its `url` (the EDGAR filing index), then open the main 8-K document and
    the EX-99.1 press release if there is one. Read enough to answer: what happened, how big
@@ -46,7 +51,7 @@ filings it routed `now`. Do not re-score or second-guess the routing.
    a failed send is retried next run.
    If it exits 1 with "already has a brief", the brief was saved on an earlier attempt: don't send
    it again and don't use `--replace`; move on to the next filing. If it says the filing is
-   routed digest or log, you have the wrong accession number: check it against `pending` and
+   routed digest or log, you have the wrong accession number: check it against the `pending` list and
    report the error line rather than saving the brief elsewhere. Use `--replace` only when the
    user asks you to correct a brief already sent.
 

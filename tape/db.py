@@ -893,6 +893,22 @@ def stale_digest_claims(conn: sqlite3.Connection, claimed_before_iso: str) -> in
     return int(row["n"])
 
 
+def stale_brief_claims(conn: sqlite3.Connection, claimed_before_iso: str) -> int:
+    """Filings routed 'now' that a turn claimed at or before `claimed_before_iso` (see `claim_briefs`) and
+    still have no brief saved: the turn died, or sent the brief and its `tape brief` never landed. Either
+    way the next `tape pending --claim` hands the filing out again once the claim lapses.
+    """
+    row = conn.execute(
+        """
+        SELECT COUNT(*) AS n FROM briefs
+        WHERE route = 'now' AND trim(COALESCE(brief_text, ''), ' ' || char(9, 10, 13)) = ''
+          AND brief_claimed_at IS NOT NULL AND julianday(brief_claimed_at) <= julianday(?)
+        """,
+        (claimed_before_iso,),
+    ).fetchone()
+    return int(row["n"])
+
+
 def digest_routed(conn: sqlite3.Connection, accessions: Iterable[str]) -> set[str]:
     """Those of `accessions` routed 'now' or 'digest', the filings a digest can list, marked or not."""
     return {
