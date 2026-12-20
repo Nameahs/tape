@@ -54,7 +54,9 @@ Briefs work the same way. The skill reads `tape pending --claim --limit 5`, whic
 for ten minutes, so two overlapping turns (a retried job, or a manual "check Tape" during a scheduled run)
 don't both send the same filing. `--limit` matches the skill's 5-brief cap: filings past it are left
 unclaimed for the next turn and counted on a `note:` line, instead of being held by a turn that won't
-brief them. A plain `tape pending` claims nothing, so looking at the queue by
+brief them. A busy hour therefore spreads its briefs over consecutive runs, 5 at a time and most material
+first, and each run that leaves some out ends with "N more coming in the next run." Those filings still
+appear in the evening digest, marked `[briefed]`. A plain `tape pending` claims nothing, so looking at the queue by
 hand never holds a filing back. A turn that dies before `tape brief` only delays its filings until the
 claim expires; `tape stats` counts claimed filings that never got a brief saved, which usually means
 the agent sends briefs but its `tape brief` call is failing.
