@@ -20,10 +20,12 @@ _BLANKS = re.compile(r"\n{3,}")
 # 8-K item headings, e.g. "Item 5.02 Departure of Directors or Certain Officers".
 # An item heading at the start of a line: "Item 5.02", or a combined one such as "Items 2.02 and
 # 7.01" or "Item 2.02, 7.01 & 9.01". The run of numbers stops at the first word that isn't a number
-# or a joiner, so the heading's title text is never scanned.
-_NUM = r"\d\.\d{2}\b"
+# or a joiner, so the heading's title text is never scanned. "Item", the number and the title are often
+# separate inline elements spaced with CSS, so they can arrive with nothing between them
+# ("Item5.02Departure of Directors"): only another digit after the number rules it out.
+_NUM = r"\d\.\d{2}(?!\d)"
 _ITEM_RUN = re.compile(
-    rf"^\s*items?\s+({_NUM}(?:\s*(?:,\s*(?:and|&)?|and|&)\s*(?:items?\s+)?{_NUM})*)",
+    rf"^\s*items?\s*({_NUM}(?:\s*(?:,\s*(?:and|&)?|and|&)\s*(?:items?\s*)?{_NUM})*)",
     re.IGNORECASE | re.MULTILINE,
 )
 _ITEM_NUM = re.compile(_NUM)
