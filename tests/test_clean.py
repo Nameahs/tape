@@ -197,6 +197,11 @@ LEAD = "Item 1.01 Entry into a Material Definitive Agreement with a counterparty
     "Safe harbor provisions of the agreement cap the buyer's indemnity at $50 million.",
     "Cautionary notes issued by the lender were withdrawn on October 1.",
     "Forward-looking statements were not updated after the merger closed.",
+    "Forward-looking information and statements of the target were reviewed by the board.",
+    "forward-looking statements. The buyer will pay $4.6 billion in cash.",  # a hard-wrapped sentence's end
+    "Disclosure regarding forward-looking statements was removed from the agreement.",
+    "\u201cSafe Harbor\u201d provisions of the agreement cap the buyer's indemnity at $50 million.",
+    "Safe Harbor. The parties agreed to that name for the combined company.",
 ])
 def test_drop_boilerplate_keeps_sentences_that_open_with_a_heading_word(line):
     text = LEAD + line + "\nThe deal is expected to close in the first quarter."
@@ -215,6 +220,16 @@ def test_drop_boilerplate_keeps_sentences_that_open_with_a_heading_word(line):
     "Safe Harbor Statement",
     "Safe Harbor Statement under the Private Securities Litigation Reform Act of 1995",
     "Safe Harbor for Forward-Looking Statements",
+    "Forward-Looking Statements. This release contains statements about future results.",
+    "Forward\u2011Looking Statements",
+    "Forward-Looking and Cautionary Statements",
+    "Cautionary Statement Regarding Forward-Looking Information and Statements",
+    "Caution Concerning Forward-Looking Statements",
+    "Disclosure Regarding Forward-Looking Statements",
+    "Cautionary Language Regarding Forward-Looking Statements.",
+    "\u201cSafe Harbor\u201d Statement",
+    '"Safe Harbor" Statement under the Private Securities Litigation Reform Act of 1995: This release...',
+    "Safe Harbor Statement under the U.S. Private Securities Litigation Reform Act of 1995. This release...",
 ])
 def test_drop_boilerplate_cuts_at_section_headings(heading):
     text = LEAD + "The buyer will pay $4.6 billion in cash.\n" + heading + "\nRisks include..."
