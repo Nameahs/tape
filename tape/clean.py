@@ -126,9 +126,10 @@ def _unnest(title: Tag) -> None:
         anchor = node
 
 
-def _text_pieces(soup: Tag, is_html: bool) -> list[str]:
+def _text_pieces(soup: Tag, is_html: bool, br: str = "\n") -> list[str]:
     """The text of `soup` (a document or one element) in one walk of the tree, with a newline
-    around each block element and for each <br>. A table row of plain cells comes out as one line (see `_flat_row`).
+    around each block element and `br` for each <br>. A table row of plain cells comes out as one line
+    (see `_flat_row`).
 
     The tree is read, never edited: bs4's insert/replace find a node by a linear scan of its
     parent's children, so editing a parent with thousands of block children is quadratic.
@@ -148,7 +149,7 @@ def _text_pieces(soup: Tag, is_html: bool) -> list[str]:
             continue
         if isinstance(node, Tag):
             if node.name == "br":
-                pieces.append("\n")
+                pieces.append(br)
             elif node.name == "sup" and (marker := _footnote_marker(node, pieces)) is not None:
                 pieces.append(marker)
             elif is_html and node.name in _BLOCK_TAGS:
@@ -187,24 +188,41 @@ def _footnote_marker(sup: Tag, before: list[str]) -> str | None:
 def _flat_row(row: Tag) -> str | None:
     """A data row of a table as one line, its non-empty cells joined by " | ".
 
-    None for a row with no cells, or whose cells hold block content (a layout table wrapping
-    paragraphs, or a nested table): that row is walked like any other element, so its
-    paragraphs still come out one per line.
+    Many filing agents wrap every cell's value in its own <p> or <div>, so a cell holding one paragraph
+    counts as a plain cell. None for a row with no cells, or that lays out content rather than data: a cell
+    with several paragraphs or a nested table, or block content in the row's only filled cell. That row
+    is walked like any other element, so its paragraphs still come out one per line.
     """
     cells = row.find_all(_CELLS, recursive=False)
-    if not cells or any(cell.find(_BLOCK_TAGS) is not None for cell in cells):
+    if not cells:
         return None
-    return _join_cells(_cell_text(cell) for cell in cells)
+    has_blocks = any(cell.find(_BLOCK_TAGS) is not None for cell in cells)
+    # The one-cell test comes before any text is read: some filings wrap the whole document in such a table.
+    if has_blocks and (len(cells) == 1 or any(cell.find("table") is not None for cell in cells)):
+        return None
+    texts = []
+    for cell in cells:
+        text = _cell_text(cell)
+        if text is None:
+            return None
+        texts.append(text)
+    if has_blocks and sum(1 for text in texts if text) < 2:
+        return None
+    return _join_cells(texts)
 
 
-def _cell_text(cell: Tag) -> str:
+def _cell_text(cell: Tag) -> str | None:
+    """The text of a cell on one line, or None if it holds more than one paragraph."""
     # Read with the same walk as the rest of the document rather than get_text(), which joins the
     # cell's strings with nothing between them: a <br> in a header ("Three Months Ended<br>March 31")
-    # would glue the words on either side together. The cell holds no block tags (see `_flat_row`),
-    # so the walk adds a newline only for a <br>, and that collapses to a space here.
+    # would glue the words on either side together. Reading <br> as a space leaves newlines only
+    # around block elements (and inside <pre>), so each non-blank line is a paragraph.
     # A cell holding only a zero-width space is a spacer, like an empty one.
-    text = "".join(_text_pieces(cell, is_html=True))
-    return " ".join(_ZERO_WIDTH.sub("", text).split())
+    text = _ZERO_WIDTH.sub("", "".join(_text_pieces(cell, is_html=True, br=" ")))
+    lines = [line for line in (" ".join(raw.split()) for raw in text.split("\n")) if line]
+    if len(lines) > 1:
+        return None
+    return lines[0] if lines else ""
 
 
 def _join_cells(texts: Iterable[str]) -> str:

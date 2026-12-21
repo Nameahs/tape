@@ -417,6 +417,42 @@ def test_layout_table_keeps_paragraphs_on_their_own_lines():
     ]
 
 
+@pytest.mark.parametrize("tag", ["p", "div"])
+def test_cells_that_wrap_their_value_in_a_paragraph_stay_on_one_line(tag):
+    def row(*cells):
+        return "<tr>" + "".join(f"<td>\n<{tag} style='margin:0'>{c}</{tag}>\n</td>" for c in cells) + "</tr>"
+
+    html = (
+        "<table>" + row("", "Three Months Ended<br>March 31, 2026", "&nbsp;", "2025")
+        + row("Revenue", "$", "412.5", "&nbsp;", "$", "368.1")
+        + row("Net loss", "$", "(4.7", ")", "&#8203;", "&mdash;") + "</table>"
+    )
+    assert html_to_text(html) == (
+        "Three Months Ended March 31, 2026 | 2025\n"
+        "Revenue | $412.5 | $368.1\n"
+        "Net loss | $(4.7) | \u2014"
+    )
+
+
+def test_a_row_mixing_plain_and_paragraph_cells_stays_on_one_line():
+    html = "<table><tr><td>Revenue</td><td><p>$</p></td><td>412.5</td></tr></table>"
+    assert html_to_text(html) == "Revenue | $412.5"
+
+
+def test_an_item_heading_split_over_paragraph_cells_is_still_found():
+    html = "<table><tr><td><p>Item 5.02</p></td><td><p>Departure of Directors</p></td></tr></table>"
+    text = html_to_text(html)
+    assert text == "Item 5.02 | Departure of Directors"
+    assert items_in(text) == ["5.02"]
+
+
+@pytest.mark.parametrize("cells", ["<td>{}</td>", "<td>&nbsp;</td><td>{}</td><td><p></p></td>"])
+def test_a_row_with_one_filled_cell_keeps_the_line_breaks_of_its_paragraph(cells):
+    # A layout table around a signature block: joined to one line, the heading would no longer stand alone.
+    html = "<table><tr>" + cells.format("<p>SIGNATURES<br>Pursuant to the requirements</p>") + "</tr></table>"
+    assert html_to_text(html) == "SIGNATURES\nPursuant to the requirements"
+
+
 def test_row_holding_a_nested_table_keeps_the_inner_rows():
     html = (
         "<table><tr><td>Outer</td><td>"
