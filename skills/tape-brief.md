@@ -69,17 +69,21 @@ At the 6:00 pm ET run, also send the evening digest:
    script is mid-send. Wait about a minute and run `tape digest --json` once more. If it is still
    busy, send one line, "Tape digest: already being sent", and stop: don't send a digest or mark
    anything, since the other send marks what it delivers.
-2. Otherwise send them as one Telegram message: a header line "Tape digest: N filings worth a
-   look", then one line per filing in the order given: materiality to one decimal, ticker (or
+2. Otherwise send them on Telegram, at most 15 filings per message, because Telegram rejects a
+   message over 4096 characters. Start the first message with a header line "Tape digest: N filings
+   worth a look", where N counts every filing in the list; later messages have no header. Then one
+   line per filing in the order given: materiality to one decimal, ticker (or
    company), event, direction in parentheses, and the `url`. Start the line with "[briefed] " when
    the filing's `briefed` is true, since its brief already went out; leave the others unmarked.
    When a filing's `accepted_at`, converted to ET, falls on an earlier day than today in ET, put
    its date (e.g. "Fri Nov 13") just before the `url`, so older filings stand out; leave today's
    lines undated.
-3. Only after the message is sent, run `tape digest --mark <accession_no> ...` with the
-   accession numbers of the filings you sent, so tomorrow's digest doesn't repeat them. If the send
-   fails, don't mark anything: the next digest lists them again. If `--mark` exits 1, it names the
-   accession numbers it couldn't mark on lines starting `error:`; report those lines.
+3. Right after each message is sent, and before sending the next one, run
+   `tape digest --mark <accession_no> ...` with the accession numbers of the filings in that message,
+   so tomorrow's digest doesn't repeat them. If a send fails, stop: don't mark that message's filings
+   and don't send the rest. The next digest lists them again. If `--mark` exits 1, it names the
+   accession numbers it couldn't mark on lines starting `error:`; report those lines and carry on
+   with the next message.
 
 ## Rules
 

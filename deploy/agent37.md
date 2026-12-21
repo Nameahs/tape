@@ -37,9 +37,11 @@ If you would rather send the digest from a script, create a bot with @BotFather,
 Either way, each digest lists the routed filings no earlier digest has reported, so a filing that
 was only routed after the evening digest (a morning backfill, a Friday evening pass, a Jev outage)
 goes out in the next one. `--send` marks them reported once Telegram accepts the digest, and leaves
-them for the next run if it fails. The agent path prints the filings with `tape digest --json` and,
-once its message is sent, marks exactly those with `tape digest --mark ACC [ACC ...]`, so a failed
-send marks nothing and a filing routed while the agent was sending stays for the next digest.
+them for the next run if it fails. The agent path prints the filings with `tape digest --json`, sends
+them at most 15 to a message (Telegram rejects one over 4096 characters), and after each message marks
+exactly its filings with `tape digest --mark ACC [ACC ...]`. A send that fails partway leaves only the
+unsent filings for the next digest, as `--send` does, and a filing routed while the agent was sending
+stays for the next digest too.
 `--json` also claims what it lists for ten minutes, so a second turn reading the digest before the
 first one marks it (a retried job, or a manual "send the digest") gets only the filings routed since,
 and `--send` skips them too. Either way the filings left out for a live claim are counted on a
