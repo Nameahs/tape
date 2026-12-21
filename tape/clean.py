@@ -33,16 +33,27 @@ _ITEM_NUM = re.compile(_NUM)
 # must stand alone on its line or end in a colon or dash ("Forward-Looking Statements: This
 # release..."), so a sentence that merely opens with "Signature Aviation" or "Safe Harbor
 # Financial" is kept.
+#
+# A heading that names forward-looking statements or the Act in full may also end in a period
+# ("Forward-Looking Statements. This release..."), if it is capitalised: in a hard-wrapped plain-text
+# filing a line can start with the end of a sentence ("...contains\n forward-looking statements.").
+# The shorter headings may not.
+_HYPHEN = r"[- \u2010\u2011]"  # Word writes "forward-looking" with a non-breaking hyphen
+_FORWARD_LOOKING = (
+    rf"forward{_HYPHEN}looking (?:and cautionary )?(?:statements?|information)(?: and (?:statements?|information))?"
+)
+_SAFE_HARBOR = r"[\"'\u201c\u2018]?safe harbor[\"'\u201d\u2019]?(?: statements?)?"
+_NOTICE = (
+    r"(?:(?:(?:cautionary |special )?(?:note|statement|language|disclosure|caution)s? "
+    rf"(?:regarding|concerning|about|on) )?{_FORWARD_LOOKING}"
+    rf"|{_SAFE_HARBOR} (?:under the (?:u\.?s\.? )?private securities litigation reform act(?: of 1995)?"
+    rf"|for {_FORWARD_LOOKING}))"
+)
 _BOILERPLATE_START = re.compile(
     r"^[ \t]*(?:"
-    r"signatures?"
-    r"|(?:(?:cautionary |special )?(?:note|statement)s? (?:regarding|concerning|about|on) )?"
-    r"forward[- ]looking (?:statements?|information)"
-    r"|cautionary (?:note|statement)s?"
-    r"|safe harbor(?: statement)?"
-    r"(?: (?:under the private securities litigation reform act(?: of 1995)?"
-    r"|for forward[- ]looking statements))?"
-    r")[ \t]*(?:[:\-–—]|$)",
+    rf"(?:{_NOTICE}|signatures?|cautionary (?:note|statement)s?|{_SAFE_HARBOR})[ \t]*(?:[:\-–—]|$)"
+    rf"|(?-i:(?![a-z])){_NOTICE}[ \t]*\."
+    r")",
     re.IGNORECASE | re.MULTILINE,
 )
 # Elements that start a new line. Everything else (a, b, i, span, font, ix:* ...) is inline and
