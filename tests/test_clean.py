@@ -206,6 +206,38 @@ def test_drop_boilerplate_cuts_at_section_headings(heading):
     assert drop_boilerplate(text) == LEAD + "The buyer will pay $4.6 billion in cash."
 
 
+RESIGNATION = "Item 5.02 Departure of Directors or Certain Officers.\nThe CEO resigned effective immediately."
+
+
+@pytest.mark.parametrize("heading", [
+    "Forward-Looking Statements",
+    "Cautionary Note Regarding Forward-Looking Statements",
+    "Safe Harbor Statement: this report contains projections.",
+])
+def test_drop_boilerplate_resumes_at_the_item_after_a_safe_harbor_notice(heading):
+    text = LEAD + heading + "\nActual results may differ.\n" + RESIGNATION + "\nSIGNATURES\nPursuant to..."
+    assert drop_boilerplate(text) == LEAD + RESIGNATION
+
+
+def test_drop_boilerplate_drops_a_notice_under_each_item():
+    notice = "\nForward-Looking Statements\nActual results may differ.\n"
+    text = LEAD + notice + RESIGNATION + notice + "Item 9.01 Exhibits." + notice
+    assert drop_boilerplate(text) == LEAD + RESIGNATION + "\nItem 9.01 Exhibits."
+
+
+def test_drop_boilerplate_drops_two_headings_in_a_row_as_one_section():
+    text = (LEAD + "Safe Harbor Statement\nActual results may differ.\nForward-Looking Statements\n"
+            "Words such as may and will.\n" + RESIGNATION)
+    assert drop_boilerplate(text) == LEAD + RESIGNATION
+
+
+def test_drop_boilerplate_never_resumes_past_the_signature_block():
+    # An exhibit index after the signatures can name items; none of it is the filing's own text.
+    tail = "\nSIGNATURES\nPursuant to...\nItem 9.01 Exhibit index"
+    assert drop_boilerplate(LEAD + tail) == LEAD.strip()
+    assert drop_boilerplate(LEAD + "Forward-Looking Statements\nRisks include..." + tail) == LEAD.strip()
+
+
 def test_state_text_includes_exhibit_and_respects_budget():
     main = (FIX / "main_8k.htm").read_text()
     ex = (FIX / "ex991.htm").read_text()
@@ -628,6 +660,13 @@ def test_a_cut_after_the_signature_block_does_not_reach_the_state_text():
     exhibit = "Record quarterly revenue. " * 10 + "\nForward-Looking Statements\nThis release contains"
     assert drop_boilerplate(exhibit) != exhibit  # the safe-harbor section is dropped
     assert not cut_reaches_state_text("Item 2.02.", exhibit, 100_000, part="exhibit")
+
+
+def test_a_body_cut_inside_a_safe_harbor_notice_may_have_lost_an_item():
+    notice = LEAD + "Forward-Looking Statements\nThis report contains"
+    assert cut_reaches_state_text(notice, "Record quarterly revenue.", 12_000, part="main")
+    signed = LEAD + "SIGNATURES\nPursuant to the requirements"
+    assert not cut_reaches_state_text(signed, "Record quarterly revenue.", 12_000, part="main")
 
 
 def test_cut_reaches_state_text_rejects_an_unknown_part():
