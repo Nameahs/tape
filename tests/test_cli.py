@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import sqlite3
 import sys
 from contextlib import closing
@@ -29,7 +30,8 @@ from tape.edgar import FEED_URL, EdgarBlockedError
 from tape.evaluate import PRICE_LOOKBACK_DAYS
 from tape.holidays import nyse_sessions
 from tape.lock import digest_lock, pending_lock, pipeline_lock
-from tape.notify import API
+from tape.notify import API, chunks
+from tape.score import DIRECTIONS, EVENTS
 from tests.conftest import make_filing, make_score
 
 
@@ -634,6 +636,23 @@ def test_skill_tells_the_agent_what_to_do_when_the_digest_is_busy(tmp_path, monk
     prefix = "error: another tape digest is sending the digest"
     assert err.startswith(prefix)
     assert f"`{prefix}`" in skill
+
+
+def test_skill_digest_message_size_fits_a_telegram_message():
+    # The agent splits the digest by filing count, not length, so the count has to hold for long lines:
+    # no ticker, an already briefed filing from an earlier day, the longest event label.
+    skill = (Path(__file__).resolve().parent.parent / "skills" / "tape-brief.md").read_text()
+    m = re.search(r"at most (\d+) filings per message", skill)
+    assert m is not None
+    row = {
+        "ticker": None, "company": "Consolidated Example Holdings International Group Corporation", "briefed": 1,
+        "materiality": 4.4, "event": max(EVENTS, key=len), "direction": max(DIRECTIONS, key=len),
+        "accepted_at": "2026-11-13T16:05:00-05:00",
+        "url": "https://www.sec.gov/Archives/edgar/data/1234567/000123456726000101/0001234567-26-000101-index.htm",
+    }
+    text = format_digest([row] * int(m[1]), now=datetime(2026, 11, 16, 23, 0, tzinfo=UTC))
+    assert text.count("[briefed]") == int(m[1]) and "Fri Nov 13" in text
+    assert len(chunks(text)) == 1
 
 
 def test_digest_send_releases_the_lock_after_a_failed_send(tmp_path, monkeypatch, capsys):
