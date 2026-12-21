@@ -245,13 +245,43 @@ def _join_cells(texts: Iterable[str]) -> str:
 
 
 def drop_boilerplate(text: str) -> str:
-    """Cut everything from the first signature or safe-harbor section onward."""
-    # Only cut where the boilerplate starts after some real content. A notice at the very top
-    # (press releases often open with one) is skipped, not treated as the end of the search.
+    """Drop the signature block and safe-harbor sections.
+
+    A signature block ends the document. A safe-harbor notice only ends its own Item: a body can carry one
+    under Item 7.01 and go on to announce a resignation under Item 5.02, so the text resumes at the next
+    item heading. With no later heading (every press release), the notice runs to the end.
+    """
+    kept: list[str] = []
+    pos = 0
     for m in _BOILERPLATE_START.finditer(text):
-        if m.start() > 80:
-            return text[: m.start()].rstrip()
-    return text
+        # Only cut where the boilerplate starts after some real content. A notice at the very top
+        # (press releases often open with one) is skipped, not treated as the end of the search.
+        # A heading before `pos` is inside a section already dropped.
+        if m.start() <= 80 or m.start() < pos:
+            continue
+        kept.append(text[pos : m.start()].strip())
+        following = None if _is_signature(m) else _next_item(text, m.end())
+        if following is None:
+            return "\n".join(kept)
+        pos = following
+    if not kept:
+        return text
+    kept.append(text[pos:].strip())
+    return "\n".join(kept)
+
+
+def _is_signature(heading: re.Match[str]) -> bool:
+    return heading.group().strip().lower().startswith("signature")
+
+
+def _next_item(text: str, start: int) -> int | None:
+    """Where the first item heading after `start` begins, or None if the signature block comes first."""
+    item = _ITEM_RUN.search(text, start)
+    if item is None:
+        return None
+    if any(_is_signature(m) for m in _BOILERPLATE_START.finditer(text, start, item.start())):
+        return None
+    return item.start()
 
 
 def items_in(text: str) -> list[str]:
@@ -312,6 +342,9 @@ def state_text(main_text: str, exhibit_text: str | None, max_chars: int,
 # Stands in for "more of the document" when testing whether a cut reached the scored text. It has no
 # spaces or newlines, so a part that ended exactly at its budget doesn't look like a clean word break.
 _MORE = "x" * 64
+# The same for a body, whose missing part may open another Item. drop_boilerplate resumes at one, so a body
+# cut off inside a safe-harbor notice can have lost text that would be scored.
+_MORE_ITEMS = f"\nItem 8.01 {_MORE}"
 
 
 def cut_reaches_state_text(main_text: str, exhibit_text: str | None, max_chars: int,
@@ -328,10 +361,9 @@ def cut_reaches_state_text(main_text: str, exhibit_text: str | None, max_chars: 
         raise ValueError(f"part must be 'main' or 'exhibit', got {part!r}")
     text = state_text(main_text, exhibit_text, max_chars, exhibit_type)
     if part == "main":
-        longer = state_text(main_text + _MORE, exhibit_text, max_chars, exhibit_type)
-    else:
-        longer = state_text(main_text, (exhibit_text or "") + _MORE, max_chars, exhibit_type)
-    return longer != text
+        return any(state_text(main_text + more, exhibit_text, max_chars, exhibit_type) != text
+                   for more in (_MORE, _MORE_ITEMS))
+    return state_text(main_text, (exhibit_text or "") + _MORE, max_chars, exhibit_type) != text
 
 
 def _clip(text: str, limit: int) -> str:
