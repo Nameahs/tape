@@ -140,6 +140,21 @@ def test_items_in_stops_at_the_heading_title():
     assert items_in("Items 7.01 and Regulation FD 2.02 Disclosure") == ["7.01"]
 
 
+@pytest.mark.parametrize("html, expected", [
+    ("<p><b>Item 5.02</b><b>Departure of Directors</b></p>", ["5.02"]),
+    ("<p><b>Item</b><b>5.02</b><b>Departure of Directors</b></p>", ["5.02"]),
+    ("<p>Items 2.02 and 7.01<b>Regulation FD Disclosure</b></p>", ["2.02", "7.01"]),
+    ("<p>Item 2.02 and Item<b>7.01</b><b>Regulation FD Disclosure</b></p>", ["2.02", "7.01"]),
+])
+def test_items_in_reads_headings_whose_parts_run_together(html, expected):
+    assert items_in(html_to_text(html)) == expected
+
+
+@pytest.mark.parametrize("line", ["Item 5.021 of the lease", "Item 15.02 of the lease", "Itemized 5.02 fees"])
+def test_items_in_ignores_numbers_that_are_not_item_codes(line):
+    assert items_in(line) == []
+
+
 def test_items_in_keeps_first_appearance_order_without_duplicates():
     text = "Items 7.01 and 2.02 Regulation FD\nbody\nItem 2.02 Results\nItem 9.01 Exhibits"
     assert items_in(text) == ["7.01", "2.02", "9.01"]
@@ -217,6 +232,12 @@ RESIGNATION = "Item 5.02 Departure of Directors or Certain Officers.\nThe CEO re
 def test_drop_boilerplate_resumes_at_the_item_after_a_safe_harbor_notice(heading):
     text = LEAD + heading + "\nActual results may differ.\n" + RESIGNATION + "\nSIGNATURES\nPursuant to..."
     assert drop_boilerplate(text) == LEAD + RESIGNATION
+
+
+def test_drop_boilerplate_resumes_at_an_item_heading_that_runs_into_its_title():
+    resignation = "Item 5.02Departure of Directors or Certain Officers.\nThe CEO resigned effective immediately."
+    text = LEAD + "Forward-Looking Statements\nActual results may differ.\n" + resignation
+    assert drop_boilerplate(text) == LEAD + resignation
 
 
 def test_drop_boilerplate_drops_a_notice_under_each_item():
