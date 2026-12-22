@@ -12,7 +12,7 @@ import logging
 import math
 import sqlite3
 from bisect import bisect_left, bisect_right
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Protocol
 from zoneinfo import ZoneInfo
@@ -45,6 +45,10 @@ MIN_OUTCOMES = 20  # below this the bucket means and the shuffled baseline are m
 # biotech readout or bad split adjustment would otherwise set a bucket's mean, or the top decile's,
 # on its own. Rank-based metrics (Spearman) and the big-move hit rate use the raw moves.
 WINSOR_PCT = 0.99
+# Fewest filings an event or direction group needs before its row is reported.
+MIN_GROUP = 5
+# Which way a direction label says the stock should move. Mixed and neutral make no call, so they have no hit rate.
+DIRECTION_SIGN = {"good": 1, "bad": -1}
 
 
 # Scored filings with a ticker and no outcome, accepted at or after an instant. Unpriceable filings
@@ -246,7 +250,7 @@ def not_priced(conn: sqlite3.Connection, now: datetime | None = None) -> tuple[i
 def load_frame(conn: sqlite3.Connection) -> pd.DataFrame:
     return pd.read_sql_query(
         """
-        SELECT f.accession_no, f.ticker, f.items, s.materiality, s.event, s.surprise, s.cost_usd,
+        SELECT f.accession_no, f.ticker, f.items, s.materiality, s.event, s.direction, s.surprise, s.cost_usd,
                s.latency_ms, o.event_day, o.abnormal_return, o.abs_abnormal_return AS abs_ar
         FROM outcomes o JOIN scores s USING (accession_no) JOIN filings f USING (accession_no)
         """,
@@ -305,6 +309,9 @@ class Report:
     # ticker. Left out of every metric above, so a large share means they describe a skewed subset.
     unpriced: int = 0
     no_ticker: int = 0
+    # Signed next-day move by Jev's direction label (MIN_GROUP+ filings): n, mean_ar (abnormal return clipped to
+    # +/- abs_ar_cap), and hit_rate, the share that moved the way the label says (None for mixed and neutral).
+    by_direction: dict[str, dict[str, float]] = field(default_factory=dict)
 
     def to_json(self) -> str:
         # Undefined metrics (no rule flags, all scores tied, ...) are NaN in memory. Bare NaN tokens
@@ -427,8 +434,9 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
             "mean_abs_ar": float(move.loc[g.index].mean()),
             "spearman": spearman(g["materiality"], g["abs_ar"]),
         }
-        for ev, g in df.groupby("event") if len(g) >= 5
+        for ev, g in df.groupby("event") if len(g) >= MIN_GROUP
     }
+    by_direction = _by_direction(df["direction"], df["abnormal_return"], cap)
 
     return Report(
         n=n,
@@ -453,7 +461,28 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
         top10_days=top10_days,
         abs_ar_cap=cap,
         capped=capped,
+        by_direction=by_direction,
     )
+
+
+def _by_direction(direction: pd.Series, ar: pd.Series, cap: float) -> dict[str, dict[str, float]]:
+    """Mean signed abnormal return and hit rate for each direction label with MIN_GROUP or more filings.
+
+    The mean clips both tails at the cap used for the absolute moves, for the same reason: one buyout or
+    collapse would otherwise set a group's average. A filing that moved exactly 0 counts as a miss.
+    """
+    signed = ar.clip(lower=-cap, upper=cap) if math.isfinite(cap) else ar
+    out = {}
+    for label, g in signed.groupby(direction):
+        if len(g) < MIN_GROUP:
+            continue
+        sign = DIRECTION_SIGN.get(label)
+        out[str(label)] = {
+            "n": int(len(g)),
+            "mean_ar": float(g.mean()),
+            "hit_rate": float((np.sign(ar.loc[g.index]) == sign).mean()) if sign else float("nan"),
+        }
+    return out
 
 
 def format_report(r: Report) -> str:
