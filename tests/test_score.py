@@ -1,4 +1,5 @@
 import json
+import re
 import threading
 import time
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from typesafe_sdk import (
 
 from tape import db
 from tape.score import (
+    DIRECTIONS,
     EVENTS,
     MATERIALITY_LEVELS,
     OUTAGE_STOP_AFTER,
@@ -44,6 +46,15 @@ def test_question_set_shape():
     assert isinstance(QUESTIONS["surprise"], Noul)
     # Serializes to the wire format the API expects.
     assert QUESTIONS["materiality"].model_dump()["type"] == "score"
+
+
+def test_direction_question_names_every_option():
+    # Jev leans toward the options the question names; one left out of the wording is picked less than it should
+    # be, and a routine filing ends up "mixed" instead of "neutral".
+    dumped = QUESTIONS["direction"].model_dump()
+    assert set(dumped["criteria"]) == set(DIRECTIONS)
+    for label in DIRECTIONS:
+        assert re.search(rf"\b{label}\b", dumped["instructions"]), label
 
 
 def test_state_for_splits_items(conn):
