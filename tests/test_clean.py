@@ -130,6 +130,11 @@ def test_items_in():
     ("Item 2.02 and 9.01 Results of Operations and Financial Condition", ["2.02", "9.01"]),
     ("Item 5.02 & 5.07 Departure of Directors; Submission of Matters to a Vote", ["5.02", "5.07"]),
     ("Item 2.02 and Item 7.01 Results of Operations", ["2.02", "7.01"]),
+    ("Item 2.02/7.01 Results of Operations", ["2.02", "7.01"]),
+    ("Items 2.02 / 7.01 / 9.01 Results of Operations", ["2.02", "7.01", "9.01"]),
+    ("Item 2.02/Item 7.01 Results of Operations", ["2.02", "7.01"]),
+    ("Items 2.02; 7.01 Results of Operations", ["2.02", "7.01"]),
+    ("Items 2.02; and 7.01 Results of Operations", ["2.02", "7.01"]),
 ])
 def test_items_in_reads_every_number_in_a_combined_heading(heading, expected):
     assert items_in(heading) == expected
@@ -138,6 +143,8 @@ def test_items_in_reads_every_number_in_a_combined_heading(heading, expected):
 def test_items_in_stops_at_the_heading_title():
     # A number in the title text after the run of items is not an item.
     assert items_in("Items 7.01 and Regulation FD 2.02 Disclosure") == ["7.01"]
+    assert items_in("Item 7.01 Regulation FD; 2.02 Results") == ["7.01"]
+    assert items_in("Item 7.01 Regulation FD/2.02 Results") == ["7.01"]
 
 
 @pytest.mark.parametrize("html, expected", [
