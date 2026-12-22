@@ -493,6 +493,7 @@ def format_report(r: Report) -> str:
         "Mean |abnormal return| by materiality score",
         *(f"  {k}: {v['mean_abs_ar']:.2%}  (n={v['n']})" for k, v in sorted(r.by_score.items())),
         *_by_event_lines(r.by_event),
+        *_by_direction_lines(r.by_direction),
         "",
         f"Top 10% vs bottom 50%:  {r.top10_mean:.2%} vs {r.bottom50_mean:.2%}  = {fmt_metric(r.gap_ratio, '.2f', 'x')}"
         f"  ({_ci_text(r)}; random {fmt_metric(r.random_gap_ratio, '.2f', 'x')})",
@@ -517,6 +518,22 @@ def _by_event_lines(by_event: dict[str, dict[str, float]]) -> list[str]:
         f"  {ev}: {v['mean_abs_ar']:.2%} mean move, Spearman {fmt_metric(v['spearman'], '.2f')}  (n={v['n']})"
         for ev, v in events
     )]
+
+
+def _by_direction_lines(by_direction: dict[str, dict[str, float]]) -> list[str]:
+    """Signed move by direction label, in a fixed order. A good label should average a rise and a bad one a fall;
+    the hit rate says how often the single filing went the way its label said."""
+    if not by_direction:
+        return []
+    order = {label: i for i, label in enumerate(("good", "bad", "mixed", "neutral"))}
+    labels = sorted(by_direction, key=lambda label: (order.get(label, len(order)), label))
+    lines = ["", f"By direction ({MIN_GROUP}+ filings)"]
+    for label in labels:
+        v = by_direction[label]
+        hit = v.get("hit_rate")
+        hit_text = f", {fmt_metric(hit, '.0%')} moved that way" if label in DIRECTION_SIGN else ""
+        lines.append(f"  {label}: {v['mean_ar']:+.2%} mean move{hit_text}  (n={v['n']})")
+    return lines
 
 
 def _coverage_text(r: Report) -> str:

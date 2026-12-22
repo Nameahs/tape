@@ -139,6 +139,10 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "by_event": [1]}, "'by_event' not an object"),
     ({**REPORT, "by_event": {"mna": {"n": 9}}}, "event 'mna'"),
     ({**REPORT, "by_event": {"mna": {"n": 9, "mean_abs_ar": 0.02, "spearman": "0.3"}}}, "event 'mna'"),
+    ({**REPORT, "by_direction": [1]}, "'by_direction' not an object"),
+    ({**REPORT, "by_direction": {"good": {"n": 9}}}, "direction 'good'"),
+    ({**REPORT, "by_direction": {"good": {"n": 9, "mean_ar": None}}}, "direction 'good'"),
+    ({**REPORT, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01, "hit_rate": "60%"}}}, "direction 'bad'"),
 ])
 def test_write_with_malformed_report_leaves_out_evaluation(report, reason, conn, tmp_path, caplog):
     _seed(conn)
@@ -350,6 +354,40 @@ def test_write_shows_event_table_from_a_report_on_disk(conn, tmp_path):
     path.write_text(json.dumps({**REPORT, "by_event": BY_EVENT}))
     html = write(conn, tmp_path / "dash.html", path).read_text()
     assert "Within each event type" in html and "No evaluation yet" not in html
+
+
+BY_DIRECTION = {
+    "mixed": {"n": 80, "mean_ar": 0.001, "hit_rate": None},
+    "bad": {"n": 55, "mean_ar": -0.0213, "hit_rate": 0.64},
+    "good": {"n": 140, "mean_ar": 0.0087, "hit_rate": 0.58},
+    "<y>": {"n": 6, "mean_ar": 0.0, "hit_rate": None},
+}
+
+
+def test_build_shows_results_by_direction(conn):
+    html = build(conn, {**REPORT, "by_direction": BY_DIRECTION}, NOW)
+    assert "Does the direction call get the sign right?" in html
+    rows = ["<td>good</td>", "<td>bad</td>", "<td>mixed</td>", "<td>&lt;y&gt;</td>"]
+    assert [html.index(r) for r in rows] == sorted(html.index(r) for r in rows)
+    bad_row = html[html.index("<td>bad</td>"):].split("</tr>")[0]
+    assert "55" in bad_row and "-2.13%" in bad_row and "64%" in bad_row
+    good_row = html[html.index("<td>good</td>"):].split("</tr>")[0]
+    assert "+0.87%" in good_row
+    mixed_row = html[html.index("<td>mixed</td>"):].split("</tr>")[0]
+    assert "n/a" in mixed_row
+
+
+@pytest.mark.parametrize("by_direction", [None, {}])
+def test_build_leaves_out_direction_table_when_report_has_none(by_direction, conn):
+    report = REPORT if by_direction is None else {**REPORT, "by_direction": by_direction}
+    assert "direction call" not in build(conn, report, NOW)
+
+
+def test_write_shows_direction_table_from_a_report_on_disk(conn, tmp_path):
+    path = tmp_path / "eval.json"
+    path.write_text(json.dumps({**REPORT, "by_direction": BY_DIRECTION}))
+    html = write(conn, tmp_path / "dash.html", path).read_text()
+    assert "direction call" in html and "No evaluation yet" not in html
 
 
 def test_build_says_means_are_capped(conn):

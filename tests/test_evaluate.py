@@ -876,3 +876,23 @@ def test_load_frame_carries_the_direction(conn):
     db.upsert_score(conn, make_score(f.accession_no, direction="bad"))
     conn.execute("INSERT INTO outcomes VALUES (?, '2026-10-07', -0.05, 0.01, -0.06, 0.06)", (f.accession_no,))
     assert load_frame(conn)["direction"].tolist() == ["bad"]
+
+
+def test_format_report_lists_directions_in_a_fixed_order():
+    df = _directed(n_good=30, n_bad=30, n_mixed=30)
+    df.loc[df.index[:10], "direction"] = "neutral"  # 20 good left
+    lines = format_report(evaluate(df)).splitlines()
+    start = lines.index("By direction (5+ filings)")
+    block = lines[start + 1:start + 5]
+    assert block == [
+        "  good: +2.00% mean move, 100% moved that way  (n=20)",
+        "  bad: -3.00% mean move, 100% moved that way  (n=30)",
+        "  mixed: +0.00% mean move  (n=30)",
+        "  neutral: +2.00% mean move  (n=10)",
+    ]
+
+
+def test_format_report_omits_by_direction_block_when_empty():
+    df = _directed()
+    df["direction"] = [f"d{i % 30}" for i in range(len(df))]  # 3 filings each, none qualify
+    assert "By direction" not in format_report(evaluate(df))
