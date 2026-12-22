@@ -10,6 +10,7 @@ import pytest
 from tape import db
 from tape.evaluate import (
     ET,
+    MATERIAL_SCORE,
     MIN_OUTCOMES,
     UNPRICED_SQL,
     NotEnoughOutcomes,
@@ -881,6 +882,7 @@ def test_load_frame_carries_the_direction(conn):
 def test_format_report_lists_directions_in_a_fixed_order():
     df = _directed(n_good=30, n_bad=30, n_mixed=30)
     df.loc[df.index[:10], "direction"] = "neutral"  # 20 good left
+    df["materiality"] = np.linspace(1.0, 2.9, len(df))  # nothing material, so no material hit rate
     lines = format_report(evaluate(df)).splitlines()
     start = lines.index("By direction (5+ filings)")
     block = lines[start + 1:start + 5]
@@ -890,6 +892,59 @@ def test_format_report_lists_directions_in_a_fixed_order():
         "  mixed: +0.00% mean move  (n=30)",
         "  neutral: +2.00% mean move  (n=10)",
     ]
+
+
+def _material_split(n_material: int = 10) -> pd.DataFrame:
+    """_directed(), with the first n_material good and bad filings scored 4 and the rest 2. The material ones all
+    moved the way their label says; half the routine ones moved the other way."""
+    df = _directed()
+    df["materiality"] = 2.0
+    for label in ("good", "bad"):
+        idx = df.index[df["direction"] == label]
+        df.loc[idx[:n_material], "materiality"] = 4.0
+        routine = idx[n_material:]
+        flipped = routine[: len(routine) // 2]
+        df.loc[flipped, "abnormal_return"] = -df.loc[flipped, "abnormal_return"]
+    df["abs_ar"] = df["abnormal_return"].abs()
+    return df
+
+
+def test_by_direction_reports_hit_rate_over_material_filings():
+    r = evaluate(_material_split())
+    good, bad = r.by_direction["good"], r.by_direction["bad"]
+    assert good["hit_rate"] == pytest.approx(20 / 30) and bad["hit_rate"] == pytest.approx(20 / 30)
+    assert (good["material_n"], good["material_hit_rate"]) == (10, 1.0)
+    assert (bad["material_n"], bad["material_hit_rate"]) == (10, 1.0)
+
+
+def test_by_direction_counts_score_three_as_material():
+    df = _material_split()
+    df.loc[df["materiality"] == 4.0, "materiality"] = MATERIAL_SCORE
+    assert evaluate(df).by_direction["good"]["material_n"] == 10
+
+
+def test_by_direction_material_hit_rate_needs_enough_filings():
+    data = _strict_loads(evaluate(_material_split(n_material=4)).to_json())
+    assert data["by_direction"]["good"]["material_n"] == 4
+    assert data["by_direction"]["good"]["material_hit_rate"] is None
+
+
+def test_by_direction_material_hit_rate_is_null_for_labels_without_a_call():
+    df = _material_split()
+    df.loc[df["direction"] == "mixed", "materiality"] = 4.0
+    data = _strict_loads(evaluate(df).to_json())
+    assert data["by_direction"]["mixed"]["material_n"] == 30
+    assert data["by_direction"]["mixed"]["material_hit_rate"] is None
+
+
+def test_format_report_shows_material_hit_rate_where_there_is_one():
+    lines = format_report(evaluate(_material_split())).splitlines()
+    good = next(line for line in lines if line.startswith("  good:"))
+    assert good.endswith("67% moved that way (100% of 10 scored 3+)  (n=30)")
+    mixed = next(line for line in lines if line.startswith("  mixed:"))
+    assert "scored" not in mixed
+    few = format_report(evaluate(_material_split(n_material=4))).splitlines()
+    assert "scored" not in next(line for line in few if line.startswith("  good:"))
 
 
 def test_format_report_omits_by_direction_block_when_empty():

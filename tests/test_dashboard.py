@@ -143,6 +143,9 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "by_direction": {"good": {"n": 9}}}, "direction 'good'"),
     ({**REPORT, "by_direction": {"good": {"n": 9, "mean_ar": None}}}, "direction 'good'"),
     ({**REPORT, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01, "hit_rate": "60%"}}}, "direction 'bad'"),
+    ({**REPORT, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01, "material_hit_rate": 0.6}}}, "direction 'bad'"),
+    ({**REPORT, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01, "material_n": 7,
+                                         "material_hit_rate": "60%"}}}, "direction 'bad'"),
 ])
 def test_write_with_malformed_report_leaves_out_evaluation(report, reason, conn, tmp_path, caplog):
     _seed(conn)
@@ -358,7 +361,7 @@ def test_write_shows_event_table_from_a_report_on_disk(conn, tmp_path):
 
 BY_DIRECTION = {
     "mixed": {"n": 80, "mean_ar": 0.001, "hit_rate": None},
-    "bad": {"n": 55, "mean_ar": -0.0213, "hit_rate": 0.64},
+    "bad": {"n": 55, "mean_ar": -0.0213, "hit_rate": 0.64, "material_n": 1234, "material_hit_rate": 0.71},
     "good": {"n": 140, "mean_ar": 0.0087, "hit_rate": 0.58},
     "<y>": {"n": 6, "mean_ar": 0.0, "hit_rate": None},
 }
@@ -375,6 +378,15 @@ def test_build_shows_results_by_direction(conn):
     assert "+0.87%" in good_row
     mixed_row = html[html.index("<td>mixed</td>"):].split("</tr>")[0]
     assert "n/a" in mixed_row
+
+
+def test_build_shows_material_hit_rate_and_na_without_one(conn):
+    html = build(conn, {**REPORT, "by_direction": BY_DIRECTION}, NOW)
+    assert "Moved that way, score 3+" in html
+    bad_row = html[html.index("<td>bad</td>"):].split("</tr>")[0]
+    assert "71% of 1,234" in bad_row
+    good_row = html[html.index("<td>good</td>"):].split("</tr>")[0]  # a report from before the column
+    assert good_row.endswith('<td class="num">n/a</td>')
 
 
 @pytest.mark.parametrize("by_direction", [None, {}])

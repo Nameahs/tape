@@ -49,6 +49,9 @@ WINSOR_PCT = 0.99
 MIN_GROUP = 5
 # Which way a direction label says the stock should move. Mixed and neutral make no call, so they have no hit rate.
 DIRECTION_SIGN = {"good": 1, "bad": -1}
+# Lowest score counted as material news for the direction backtest: level 3, "real news investors would note".
+# Below it the next-day move is mostly market noise, so its sign says little about whether the label was right.
+MATERIAL_SCORE = 3.0
 
 
 # Scored filings with a ticker and no outcome, accepted at or after an instant. Unpriceable filings
@@ -311,6 +314,8 @@ class Report:
     no_ticker: int = 0
     # Signed next-day move by Jev's direction label (MIN_GROUP+ filings): n, mean_ar (abnormal return clipped to
     # +/- abs_ar_cap), and hit_rate, the share that moved the way the label says (None for mixed and neutral).
+    # material_n and material_hit_rate are the same over filings scored MATERIAL_SCORE or higher; the hit rate is
+    # None when fewer than MIN_GROUP of them are left.
     by_direction: dict[str, dict[str, float]] = field(default_factory=dict)
 
     def to_json(self) -> str:
@@ -436,7 +441,7 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
         }
         for ev, g in df.groupby("event") if len(g) >= MIN_GROUP
     }
-    by_direction = _by_direction(df["direction"], df["abnormal_return"], cap)
+    by_direction = _by_direction(df["direction"], df["abnormal_return"], df["materiality"], cap)
 
     return Report(
         n=n,
@@ -465,11 +470,16 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
     )
 
 
-def _by_direction(direction: pd.Series, ar: pd.Series, cap: float) -> dict[str, dict[str, float]]:
-    """Mean signed abnormal return and hit rate for each direction label with MIN_GROUP or more filings.
+def _by_direction(direction: pd.Series, ar: pd.Series, materiality: pd.Series,
+                  cap: float) -> dict[str, dict[str, float]]:
+    """Mean signed abnormal return and hit rate for each direction label with MIN_GROUP or more filings, and the
+    hit rate again over just the filings scored MATERIAL_SCORE or higher.
 
     The mean clips both tails at the cap used for the absolute moves, for the same reason: one buyout or
     collapse would otherwise set a group's average. A filing that moved exactly 0 counts as a miss.
+    The material hit rate is the one that says whether a brief's tone can be trusted: briefs go out for material
+    filings, and a label that is right on those and random on routine ones would otherwise read as barely better
+    than a coin flip.
     """
     signed = ar.clip(lower=-cap, upper=cap) if math.isfinite(cap) else ar
     out = {}
@@ -477,10 +487,16 @@ def _by_direction(direction: pd.Series, ar: pd.Series, cap: float) -> dict[str, 
         if len(g) < MIN_GROUP:
             continue
         sign = DIRECTION_SIGN.get(label)
+        moved = np.sign(ar.loc[g.index])
+        material = materiality.loc[g.index] >= MATERIAL_SCORE
+        material_n = int(material.sum())
         out[str(label)] = {
             "n": int(len(g)),
             "mean_ar": float(g.mean()),
-            "hit_rate": float((np.sign(ar.loc[g.index]) == sign).mean()) if sign else float("nan"),
+            "hit_rate": float((moved == sign).mean()) if sign else float("nan"),
+            "material_n": material_n,
+            "material_hit_rate": (float((moved[material] == sign).mean())
+                                  if sign and material_n >= MIN_GROUP else float("nan")),
         }
     return out
 
@@ -530,8 +546,12 @@ def _by_direction_lines(by_direction: dict[str, dict[str, float]]) -> list[str]:
     lines = ["", f"By direction ({MIN_GROUP}+ filings)"]
     for label in labels:
         v = by_direction[label]
-        hit = v.get("hit_rate")
-        hit_text = f", {fmt_metric(hit, '.0%')} moved that way" if label in DIRECTION_SIGN else ""
+        hit_text = ""
+        if label in DIRECTION_SIGN:
+            hit_text = f", {fmt_metric(v.get('hit_rate'), '.0%')} moved that way"
+            material_hit = v.get("material_hit_rate")
+            if material_hit is not None and math.isfinite(material_hit):
+                hit_text += f" ({material_hit:.0%} of {v['material_n']} scored {MATERIAL_SCORE:g}+)"
         lines.append(f"  {label}: {v['mean_ar']:+.2%} mean move{hit_text}  (n={v['n']})")
     return lines
 
