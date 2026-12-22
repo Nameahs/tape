@@ -130,6 +130,16 @@ def test_items_in():
     ("Item 2.02 and 9.01 Results of Operations and Financial Condition", ["2.02", "9.01"]),
     ("Item 5.02 & 5.07 Departure of Directors; Submission of Matters to a Vote", ["5.02", "5.07"]),
     ("Item 2.02 and Item 7.01 Results of Operations", ["2.02", "7.01"]),
+    ("Item 2.02/7.01 Results of Operations", ["2.02", "7.01"]),
+    ("Items 2.02 / 7.01 / 9.01 Results of Operations", ["2.02", "7.01", "9.01"]),
+    ("Item 2.02/Item 7.01 Results of Operations", ["2.02", "7.01"]),
+    ("Items 2.02; 7.01 Results of Operations", ["2.02", "7.01"]),
+    ("Items 2.02; and 7.01 Results of Operations", ["2.02", "7.01"]),
+    ("Item No. 5.02 Departure of Directors", ["5.02"]),
+    ("ITEM NO. 5.02 DEPARTURE OF DIRECTORS", ["5.02"]),
+    ("Item No 5.02 Departure of Directors", ["5.02"]),
+    ("Items Nos. 2.02 and 7.01 Results of Operations", ["2.02", "7.01"]),
+    ("Item No. 2.02 and Item No. 7.01 Results of Operations", ["2.02", "7.01"]),
 ])
 def test_items_in_reads_every_number_in_a_combined_heading(heading, expected):
     assert items_in(heading) == expected
@@ -138,6 +148,8 @@ def test_items_in_reads_every_number_in_a_combined_heading(heading, expected):
 def test_items_in_stops_at_the_heading_title():
     # A number in the title text after the run of items is not an item.
     assert items_in("Items 7.01 and Regulation FD 2.02 Disclosure") == ["7.01"]
+    assert items_in("Item 7.01 Regulation FD; 2.02 Results") == ["7.01"]
+    assert items_in("Item 7.01 Regulation FD/2.02 Results") == ["7.01"]
 
 
 @pytest.mark.parametrize("html, expected", [
@@ -150,7 +162,9 @@ def test_items_in_reads_headings_whose_parts_run_together(html, expected):
     assert items_in(html_to_text(html)) == expected
 
 
-@pytest.mark.parametrize("line", ["Item 5.021 of the lease", "Item 15.02 of the lease", "Itemized 5.02 fees"])
+@pytest.mark.parametrize("line", [
+    "Item 5.021 of the lease", "Item 15.02 of the lease", "Itemized 5.02 fees", "Item note 5.02 of the plan",
+])
 def test_items_in_ignores_numbers_that_are_not_item_codes(line):
     assert items_in(line) == []
 
@@ -251,6 +265,12 @@ def test_drop_boilerplate_resumes_at_the_item_after_a_safe_harbor_notice(heading
 
 def test_drop_boilerplate_resumes_at_an_item_heading_that_runs_into_its_title():
     resignation = "Item 5.02Departure of Directors or Certain Officers.\nThe CEO resigned effective immediately."
+    text = LEAD + "Forward-Looking Statements\nActual results may differ.\n" + resignation
+    assert drop_boilerplate(text) == LEAD + resignation
+
+
+def test_drop_boilerplate_resumes_at_an_item_no_heading():
+    resignation = "Item No. 5.02 Departure of Directors or Certain Officers.\nThe CEO resigned effective immediately."
     text = LEAD + "Forward-Looking Statements\nActual results may differ.\n" + resignation
     assert drop_boilerplate(text) == LEAD + resignation
 
