@@ -60,7 +60,7 @@ Each filing gets one Jev request with five questions answered in parallel. The `
 | --- | --- | --- | --- |
 | `materiality` | score (5 levels) | How likely is this filing to change how investors value the company? Routine to market-moving | The main ranking |
 | `event` | choice | What kind of event is this? Leadership change, earnings or guidance, M&A, financing or debt, legal or regulatory, restructuring or layoffs, routine governance, other | Labels, filters, eval by event type |
-| `direction` | choice | Is the news good, bad or mixed for shareholders? | Brief tone, a second backtest |
+| `direction` | choice | Is the news good, bad, mixed or neutral for shareholders? | Brief tone, a second backtest |
 | `surprise` | noul | Does this filing reveal something investors likely did not expect? | Separates a scheduled earnings release from a sudden CEO exit |
 | `boilerplate` | noul | Is this mostly procedural or legal boilerplate? | Fast discard of noise |
 

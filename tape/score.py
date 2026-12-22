@@ -51,7 +51,8 @@ QUESTIONS = {
         criteria=MATERIALITY_LEVELS,
     ),
     "event": Choice(instructions="What kind of event does this filing report?", criteria=EVENTS),
-    "direction": Choice(instructions="Is this news good, bad or mixed for shareholders?", criteria=DIRECTIONS),
+    "direction": Choice(instructions="Is this news good, bad, mixed or neutral for shareholders?",
+                        criteria=DIRECTIONS),
     "surprise": Noul(
         instructions="Does this filing reveal something investors likely did not expect?",
         criteria={
