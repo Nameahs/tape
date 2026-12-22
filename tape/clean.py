@@ -25,8 +25,10 @@ _BLANKS = re.compile(r"\n{3,}")
 # they can arrive with nothing between them ("Item5.02Departure of Directors"): only another digit
 # after the number rules it out.
 _NUM = r"\d\.\d{2}(?!\d)"
+# Some filers write "Item No. 5.02" or "Items Nos. 2.02 and 7.01".
+_ITEM_WORD = r"items?(?:\s*nos?\.?)?\s*"
 _ITEM_RUN = re.compile(
-    rf"^\s*items?\s*({_NUM}(?:\s*(?:[,;]\s*(?:and|&)?|and|&|/)\s*(?:items?\s*)?{_NUM})*)",
+    rf"^\s*{_ITEM_WORD}({_NUM}(?:\s*(?:[,;]\s*(?:and|&)?|and|&|/)\s*(?:{_ITEM_WORD})?{_NUM})*)",
     re.IGNORECASE | re.MULTILINE,
 )
 _ITEM_NUM = re.compile(_NUM)
