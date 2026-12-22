@@ -113,7 +113,7 @@ The test: do higher Jev materiality scores line up with bigger next-day stock mo
 | Mean absolute abnormal return, top 10% vs bottom 50% | The headline gap |
 | Rank correlation (Spearman) between score and move | Does the whole ranking work, not just the top |
 | Hit rate: share of top-10 daily picks that moved over 3%, pooled over days with more than 10 filings | Would the Telegram pings have been worth reading |
-| Mean signed abnormal return by direction label, and the share of `good` and `bad` filings that moved that way (labels with 5+ filings; the mean is clipped at the same cap, on both tails) | Can the brief's tone be trusted |
+| Mean signed abnormal return by direction label, and the share of `good` and `bad` filings that moved that way (labels with 5+ filings; the mean is clipped at the same cap, on both tails), and that share again over filings scored 3+, the news briefs go out for | Can the brief's tone be trusted |
 | Cost per filing and latency | Proof it is cheap enough to run on everything |
 
 **Known weak spots.** Earnings releases are scheduled, so their moves are partly expected; the `surprise` question and a by-event-type breakdown address this. Jev may have seen some backfill-period news in training, so the live forward period (filings scored before prices exist) is the cleaner test and is reported separately.

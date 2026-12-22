@@ -237,12 +237,20 @@ def _by_direction_table(by_direction: dict | None) -> str:
     order = {label: i for i, label in enumerate(DIRECTION_ORDER)}
     rows = "".join(
         f'<tr><td>{escape(label)}</td><td class="num">{v["n"]:,}</td><td class="num">{v["mean_ar"]:+.2%}</td>'
-        f'<td class="num">{fmt_metric(v.get("hit_rate"), ".0%")}</td></tr>'
+        f'<td class="num">{fmt_metric(v.get("hit_rate"), ".0%")}</td>'
+        f'<td class="num">{_material_hit(v)}</td></tr>'
         for label, v in sorted(by_direction.items(), key=lambda kv: (order.get(kv[0], len(order)), kv[0]))
     )
     return ('<h3>Does the direction call get the sign right?</h3><div class="scroll"><table>'
             '<tr><th>Direction</th><th class="num">Filings</th><th class="num">Mean abnormal return</th>'
-            '<th class="num">Moved that way</th></tr>' + rows + "</table></div>")
+            '<th class="num">Moved that way</th><th class="num">Moved that way, score 3+</th></tr>'
+            + rows + "</table></div>")
+
+
+def _material_hit(v: dict) -> str:
+    """Hit rate over the filings scored 3 or higher, with how many there were; n/a in older reports."""
+    rate = fmt_metric(v.get("material_hit_rate"), ".0%")
+    return rate if rate == "n/a" else f"{rate} of {v['material_n']:,}"
 
 
 def _coverage_note(report: dict) -> str:
@@ -419,6 +427,8 @@ def _report_problem(report: dict) -> str | None:
         for k, v in by_direction.items():
             if not (isinstance(v, dict) and _is_number(v.get("n")) and _is_number(v.get("mean_ar"))
                     and math.isfinite(v["mean_ar"])
-                    and (v.get("hit_rate") is None or _is_number(v["hit_rate"]))):
+                    and (v.get("hit_rate") is None or _is_number(v["hit_rate"]))
+                    and (v.get("material_hit_rate") is None
+                         or (_is_number(v["material_hit_rate"]) and _is_number(v.get("material_n"))))):
                 return f"direction {k!r} needs numeric 'n' and 'mean_ar'"
     return None
