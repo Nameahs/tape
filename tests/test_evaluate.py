@@ -19,6 +19,7 @@ from tape.evaluate import (
     evaluate,
     event_day,
     format_report,
+    load_frame,
     market_close,
     not_priced,
     rule_flag,
@@ -488,7 +489,8 @@ def _frame(signal: float, n: int = 400, seed: int = 1) -> pd.DataFrame:
     items = np.where(rng.random(n) < 0.3, "2.02,9.01", "8.01")
     return pd.DataFrame({
         "accession_no": [f"a{i}" for i in range(n)], "ticker": "X", "items": items, "materiality": score,
-        "event": rng.choice(["mna", "earnings_guidance", "other"], n), "surprise": 0.5, "cost_usd": 0.0001,
+        "event": rng.choice(["mna", "earnings_guidance", "other"], n),
+        "direction": rng.choice(["good", "bad", "mixed", "neutral"], n), "surprise": 0.5, "cost_usd": 0.0001,
         "latency_ms": 120.0, "event_day": [f"2026-09-{1 + i % 20:02d}" for i in range(n)],
         "abnormal_return": move, "abs_ar": move,
     })
@@ -813,3 +815,84 @@ def test_format_report_says_how_many_scored_filings_were_never_priced():
 
 def test_format_report_with_every_filing_priced_adds_nothing():
     assert "Filings evaluated: 100\n" in format_report(evaluate(_frame(signal=1.0, n=100)))
+
+
+def _directed(n_good: int = 30, n_bad: int = 30, n_mixed: int = 30) -> pd.DataFrame:
+    """A frame whose good filings all rose 2% and bad ones all fell 3%; mixed ones split evenly."""
+    n = n_good + n_bad + n_mixed
+    df = _frame(signal=0.0, n=n)
+    df["direction"] = ["good"] * n_good + ["bad"] * n_bad + ["mixed"] * n_mixed
+    ar = [0.02] * n_good + [-0.03] * n_bad + [0.01, -0.01] * (n_mixed // 2) + [0.01] * (n_mixed % 2)
+    df["abnormal_return"] = ar
+    df["abs_ar"] = np.abs(ar)
+    return df
+
+
+def test_by_direction_reports_signed_move_and_hit_rate():
+    r = evaluate(_directed())
+    assert set(r.by_direction) == {"good", "bad", "mixed"}
+    good, bad, mixed = r.by_direction["good"], r.by_direction["bad"], r.by_direction["mixed"]
+    assert (good["n"], bad["n"], mixed["n"]) == (30, 30, 30)
+    assert good["mean_ar"] == pytest.approx(0.02) and good["hit_rate"] == 1.0
+    assert bad["mean_ar"] == pytest.approx(-0.03) and bad["hit_rate"] == 1.0
+    assert mixed["mean_ar"] == pytest.approx(0.0, abs=1e-12)
+    assert np.isnan(mixed["hit_rate"])  # mixed makes no call on which way the stock goes
+
+
+def test_by_direction_counts_a_move_the_wrong_way_or_flat_as_a_miss():
+    df = _directed()
+    good = df.index[df["direction"] == "good"]
+    df.loc[good[:6], "abnormal_return"] = -0.02
+    df.loc[good[6:9], "abnormal_return"] = 0.0
+    r = evaluate(df)
+    assert r.by_direction["good"]["hit_rate"] == pytest.approx(21 / 30)
+
+
+def test_by_direction_leaves_out_small_groups():
+    df = _directed()
+    df.loc[df.index[:4], "direction"] = "neutral"
+    assert "neutral" not in evaluate(df).by_direction
+
+
+def test_by_direction_clips_both_tails_at_the_cap():
+    df = _directed(n_good=150, n_bad=150, n_mixed=0)
+    bad = df.index[df["direction"] == "bad"]
+    df.loc[bad[0], ["abnormal_return", "abs_ar"]] = [-0.9, 0.9]  # one collapse
+    r = evaluate(df)
+    assert r.capped == 1
+    assert r.by_direction["bad"]["mean_ar"] == pytest.approx((-0.03 * 149 - r.abs_ar_cap) / 150)
+    assert r.by_direction["bad"]["mean_ar"] > -0.035
+
+
+def test_by_direction_hit_rate_is_null_in_json():
+    data = _strict_loads(evaluate(_directed()).to_json())
+    assert data["by_direction"]["mixed"]["hit_rate"] is None
+    assert data["by_direction"]["good"]["hit_rate"] == 1.0
+
+
+def test_load_frame_carries_the_direction(conn):
+    f = make_filing(1)
+    db.upsert_filing(conn, f)
+    db.upsert_score(conn, make_score(f.accession_no, direction="bad"))
+    conn.execute("INSERT INTO outcomes VALUES (?, '2026-10-07', -0.05, 0.01, -0.06, 0.06)", (f.accession_no,))
+    assert load_frame(conn)["direction"].tolist() == ["bad"]
+
+
+def test_format_report_lists_directions_in_a_fixed_order():
+    df = _directed(n_good=30, n_bad=30, n_mixed=30)
+    df.loc[df.index[:10], "direction"] = "neutral"  # 20 good left
+    lines = format_report(evaluate(df)).splitlines()
+    start = lines.index("By direction (5+ filings)")
+    block = lines[start + 1:start + 5]
+    assert block == [
+        "  good: +2.00% mean move, 100% moved that way  (n=20)",
+        "  bad: -3.00% mean move, 100% moved that way  (n=30)",
+        "  mixed: +0.00% mean move  (n=30)",
+        "  neutral: +2.00% mean move  (n=10)",
+    ]
+
+
+def test_format_report_omits_by_direction_block_when_empty():
+    df = _directed()
+    df["direction"] = [f"d{i % 30}" for i in range(len(df))]  # 3 filings each, none qualify
+    assert "By direction" not in format_report(evaluate(df))

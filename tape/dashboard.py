@@ -226,6 +226,25 @@ def _by_event_table(by_event: dict | None) -> str:
             '<th class="num">Rank correlation</th></tr>' + rows + "</table></div>")
 
 
+# Rows in this order, any label a newer report adds after them.
+DIRECTION_ORDER = ("good", "bad", "mixed", "neutral")
+
+
+def _by_direction_table(by_direction: dict | None) -> str:
+    """Signed move and hit rate by Jev's direction label. Absent from reports written before it existed."""
+    if not by_direction:
+        return ""
+    order = {label: i for i, label in enumerate(DIRECTION_ORDER)}
+    rows = "".join(
+        f'<tr><td>{escape(label)}</td><td class="num">{v["n"]:,}</td><td class="num">{v["mean_ar"]:+.2%}</td>'
+        f'<td class="num">{fmt_metric(v.get("hit_rate"), ".0%")}</td></tr>'
+        for label, v in sorted(by_direction.items(), key=lambda kv: (order.get(kv[0], len(order)), kv[0]))
+    )
+    return ('<h3>Does the direction call get the sign right?</h3><div class="scroll"><table>'
+            '<tr><th>Direction</th><th class="num">Filings</th><th class="num">Mean abnormal return</th>'
+            '<th class="num">Moved that way</th></tr>' + rows + "</table></div>")
+
+
 def _coverage_note(report: dict) -> str:
     """How many scored filings the evaluation left out for lack of prices; empty in older reports."""
     parts = []
@@ -310,6 +329,7 @@ def build(conn: sqlite3.Connection, report: dict | None, now: datetime | None = 
             '<tr><th>Score</th><th class="num">Filings</th><th class="num">Mean |abnormal return|</th></tr>'
             + rows + "</table></div></details>"
             + _by_event_table(report.get("by_event"))
+            + _by_direction_table(report.get("by_direction"))
             + f'<p class="muted">Item-code rule ({report["rule_flagged"]:,} flags): '
             f'lift {fmt_metric(report.get("rule_lift"), ".2f", "x")}. '
             f'Jev at the same alert volume: lift {fmt_metric(report.get("jev_lift_same_budget"), ".2f", "x")}.</p>'
@@ -392,4 +412,13 @@ def _report_problem(report: dict) -> str | None:
                     and math.isfinite(v["mean_abs_ar"])
                     and (v.get("spearman") is None or _is_number(v["spearman"]))):
                 return f"event {k!r} needs numeric 'n' and 'mean_abs_ar'"
+    by_direction = report.get("by_direction")  # optional: older reports don't have it
+    if by_direction is not None:
+        if not isinstance(by_direction, dict):
+            return "'by_direction' not an object"
+        for k, v in by_direction.items():
+            if not (isinstance(v, dict) and _is_number(v.get("n")) and _is_number(v.get("mean_ar"))
+                    and math.isfinite(v["mean_ar"])
+                    and (v.get("hit_rate") is None or _is_number(v["hit_rate"]))):
+                return f"direction {k!r} needs numeric 'n' and 'mean_ar'"
     return None
