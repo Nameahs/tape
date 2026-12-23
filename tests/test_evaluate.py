@@ -1059,12 +1059,15 @@ def test_by_confidence_in_json_and_terminal():
     assert data["by_confidence"]["direction"]["high"] == {"n": 100, "hit_rate": 1.0}
     lines = format_report(r).splitlines()
     start = lines.index("By Jev's confidence (split at the median)")
-    block = lines[start + 1:start + 5]
+    block = lines[start + 1:start + 7]
     assert block[0].startswith("  materiality below 0.65: Spearman ") and block[0].endswith("(n=100)")
     assert block[1].startswith("  materiality 0.65+: Spearman 1.00, top 10% vs bottom 50% ")
-    assert block[2:] == [
+    assert block[2].startswith("  materiality high minus low Spearman: 90% CI +")
+    assert "no clear difference" not in block[2]
+    assert block[3:] == [
         "  direction below 0.55: 0% of good and bad calls moved that way  (n=100)",
         "  direction 0.55+: 100% of good and bad calls moved that way  (n=100)",
+        "  direction high minus low hit rate: 90% CI +100% to +100%",
     ]
     assert "By Jev's confidence" not in format_report(evaluate(_frame(signal=1.0)))
 
@@ -1119,6 +1122,25 @@ def test_bootstrap_rate_diff_ci_is_reproducible_and_ordered():
     ci = bootstrap_rate_diff_ci(low, high)
     assert ci == bootstrap_rate_diff_ci(low, high)
     assert 0.15 < ci[0] < 0.3 < ci[1] < 0.45
+
+
+def test_format_report_flags_a_confidence_interval_that_spans_0():
+    r = evaluate(_confident())
+    r.by_confidence["materiality"] |= {"spearman_diff_ci_low": -0.08, "spearman_diff_ci_high": 0.21}
+    r.by_confidence["direction"] |= {"hit_rate_diff_ci_low": float("nan"), "hit_rate_diff_ci_high": float("nan")}
+    text = format_report(r)
+    assert "  materiality high minus low Spearman: 90% CI -0.08 to +0.21 (no clear difference)" in text
+    assert "  direction high minus low hit rate: 90% CI n/a" in text
+
+
+def test_format_report_shows_n_a_for_a_split_without_an_interval():
+    r = evaluate(_confident())
+    for split in r.by_confidence.values():  # as read back from a report written before the interval
+        for key in [k for k in split if "_diff_ci_" in k]:
+            del split[key]
+    text = format_report(r)
+    assert "  materiality high minus low Spearman: 90% CI n/a" in text
+    assert "  direction high minus low hit rate: 90% CI n/a" in text
 
 
 def test_load_frame_carries_the_confidences(conn):

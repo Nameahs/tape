@@ -708,13 +708,26 @@ def _by_confidence_lines(by_confidence: dict[str, dict]) -> list[str]:
             v = m[name]
             lines.append(f"  materiality {label}: Spearman {fmt_metric(v['spearman'], '.2f')}, "
                          f"top 10% vs bottom 50% {fmt_metric(v['gap_ratio'], '.2f', 'x')}  (n={v['n']})")
+        lines.append(f"  materiality high minus low Spearman: "
+                     f"{_diff_ci_text(m.get('spearman_diff_ci_low'), m.get('spearman_diff_ci_high'), '+.2f')}")
     d = by_confidence.get("direction")
     if d:
         for name, label in (("low", f"below {d['median']:.2f}"), ("high", f"{d['median']:.2f}+")):
             v = d[name]
             lines.append(f"  direction {label}: {fmt_metric(v['hit_rate'], '.0%')} of good and bad calls "
                          f"moved that way  (n={v['n']})")
+        lines.append(f"  direction high minus low hit rate: "
+                     f"{_diff_ci_text(d.get('hit_rate_diff_ci_low'), d.get('hit_rate_diff_ci_high'), '+.0%')}")
     return lines
+
+
+def _diff_ci_text(low: float | None, high: float | None, spec: str) -> str:
+    """"90% CI +0.12 to +0.40", flagged when it spans 0 so it reads as no evidence either way; n/a when missing
+    (reports written before the interval, or no resample defined the difference)."""
+    if low is None or high is None or not (math.isfinite(low) and math.isfinite(high)):
+        return "90% CI n/a"
+    text = f"90% CI {low:{spec}} to {high:{spec}}"
+    return text + " (no clear difference)" if low <= 0 <= high else text
 
 
 def _coverage_text(r: Report) -> str:
