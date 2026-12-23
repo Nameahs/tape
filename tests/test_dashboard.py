@@ -146,6 +146,12 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01, "material_hit_rate": 0.6}}}, "direction 'bad'"),
     ({**REPORT, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01, "material_n": 7,
                                          "material_hit_rate": "60%"}}}, "direction 'bad'"),
+    ({**REPORT, "by_confidence": [1]}, "'by_confidence' not an object"),
+    ({**REPORT, "by_confidence": {"materiality": {"low": {"n": 3}, "high": {"n": 3}}}}, "split 'materiality'"),
+    ({**REPORT, "by_confidence": {"direction": {"median": 0.5, "low": {"n": 30, "hit_rate": 0.5}}}},
+     "'high' half"),
+    ({**REPORT, "by_confidence": {"direction": {"median": 0.5, "low": {"n": 30, "hit_rate": "50%"},
+                                                "high": {"n": 30}}}}, "'low' half"),
 ])
 def test_write_with_malformed_report_leaves_out_evaluation(report, reason, conn, tmp_path, caplog):
     _seed(conn)
@@ -478,3 +484,34 @@ def test_page_built_on_a_weekend_does_not_warn_about_fridays_last_pass(conn):
 def test_stale_warning_counts_days_once_the_gap_is_long(conn):
     db.finish_run(conn, db.start_run(conn, "pass", started_at="2026-10-09T20:00:00+00:00"))
     assert "Last pipeline pass: 2026-10-09 16:00 ET, 4 days before this page was built." in build(conn, None, NOW)
+
+
+BY_CONFIDENCE = {
+    "materiality": {"median": 0.72, "low": {"n": 1500, "spearman": 0.08, "gap_ratio": 1.21},
+                    "high": {"n": 1520, "spearman": 0.31, "gap_ratio": None}},
+    "direction": {"median": 0.6, "low": {"n": 400, "hit_rate": 0.51}, "high": {"n": 410, "hit_rate": 0.66}},
+}
+
+
+def test_build_shows_confidence_split(conn):
+    html = build(conn, {**REPORT, "by_confidence": BY_CONFIDENCE}, NOW)
+    assert "Does Jev's confidence mean anything?" in html
+    rows = [r for r in html.split("<tr>") if r.startswith("<td>materiality</td>") or r.startswith("<td>direction</td>")]
+    assert len(rows) == 4
+    assert "below 0.72" in rows[0] and "1,500" in rows[0] and "0.08" in rows[0] and "1.21x" in rows[0]
+    assert "0.72+" in rows[1] and "0.31" in rows[1] and rows[1].count("n/a") == 2
+    assert "below 0.60" in rows[2] and "51%" in rows[2]
+    assert "0.60+" in rows[3] and "66%" in rows[3]
+
+
+@pytest.mark.parametrize("by_confidence", [None, {}, {"surprise": {"median": 0.5}}])
+def test_build_leaves_out_confidence_table_without_a_split_it_knows(by_confidence, conn):
+    report = REPORT if by_confidence is None else {**REPORT, "by_confidence": by_confidence}
+    assert "confidence mean anything" not in build(conn, report, NOW)
+
+
+def test_write_shows_confidence_table_from_a_report_on_disk(conn, tmp_path):
+    path = tmp_path / "eval.json"
+    path.write_text(json.dumps({**REPORT, "by_confidence": BY_CONFIDENCE}))
+    html = write(conn, tmp_path / "dash.html", path).read_text()
+    assert "confidence mean anything" in html and "No evaluation yet" not in html

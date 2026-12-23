@@ -84,7 +84,7 @@ Four SQLite tables, all keyed on the EDGAR accession number so every stage can b
 | Table | Key columns | Notes |
 | --- | --- | --- |
 | `filings` | accession_no (PK), cik, ticker, company, form, items, accepted_at (ET), url, clean_text, truncated, cut_at_deadline | `accepted_at` decides the event day: after the 4:00 pm ET close (1:00 pm on NYSE's early-close days) counts toward the next trading day. `truncated` is 1 when the body or exhibit was cut off at the download deadline or size cap before the scored text ended (a cut past what `state_text` keeps is not flagged); `cut_at_deadline` is 1 when that cut was the deadline, which a later fetch may get past |
-| `scores` | accession_no, model, materiality, event, direction, surprise, boilerplate, raw_json, input_tokens, cost_usd, latency_ms, scored_at, materiality/event/direction_confidence, materiality_probs | Keeps the full Jev response so thresholds can be re-tuned without re-scoring; confidence columns flag uncertain scores for review |
+| `scores` | accession_no, model, materiality, event, direction, surprise, boilerplate, raw_json, input_tokens, cost_usd, latency_ms, scored_at, materiality/event/direction_confidence, materiality_probs | Keeps the full Jev response so thresholds can be re-tuned without re-scoring; confidence columns flag uncertain scores for review, and the evaluator checks whether they track accuracy |
 | `briefs` | accession_no, route (now / digest / log), brief_text, sent_at | Only routed filings get a brief |
 | `outcomes` | accession_no, event_day, stock_return, market_return, abnormal_return, abs_abnormal_return | Filled by the evaluator once the next day's prices exist |
 
@@ -114,6 +114,7 @@ The test: do higher Jev materiality scores line up with bigger next-day stock mo
 | Rank correlation (Spearman) between score and move | Does the whole ranking work, not just the top |
 | Hit rate: share of top-10 daily picks that moved over 3%, pooled over days with more than 10 filings | Would the Telegram pings have been worth reading |
 | Mean signed abnormal return by direction label, and the share of `good` and `bad` filings that moved that way (labels with 5+ filings; the mean is clipped at the same cap, on both tails), and that share again over filings scored 3+, the news briefs go out for | Can the brief's tone be trusted |
+| Spearman and the top 10% / bottom 50% gap on each side of the median materiality confidence, and the direction hit rate on each side of the median direction confidence (each half needs 20+ filings; scores stored before confidence was recorded are left out) | Does a low-confidence score deserve less trust, or is passing confidence to the agent just noise |
 | Cost per filing and latency | Proof it is cheap enough to run on everything |
 
 **Known weak spots.** Earnings releases are scheduled, so their moves are partly expected; the `surprise` question and a by-event-type breakdown address this. Jev may have seen some backfill-period news in training, so the live forward period (filings scored before prices exist) is the cleaner test and is reported separately.

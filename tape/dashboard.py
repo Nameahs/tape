@@ -253,6 +253,53 @@ def _material_hit(v: dict) -> str:
     return rate if rate == "n/a" else f"{rate} of {v['material_n']:,}"
 
 
+# The metrics each confidence split reports per half; anything else in a half is ignored.
+CONFIDENCE_METRICS = {"materiality": ("spearman", "gap_ratio"), "direction": ("hit_rate",)}
+
+
+def _by_confidence_table(by_confidence: dict | None) -> str:
+    """Each half of the median-confidence splits. Absent from reports written before it, and from ones with too few
+    scores that carry a confidence."""
+    if not by_confidence:
+        return ""
+    rows = ""
+    for answer in CONFIDENCE_METRICS:
+        split = by_confidence.get(answer)
+        if not split:
+            continue
+        median = split["median"]
+        for half, label in (("low", f"below {median:.2f}"), ("high", f"{median:.2f}+")):
+            v = split[half]
+            rows += (f'<tr><td>{answer}</td><td>{label}</td><td class="num">{v["n"]:,}</td>'
+                     f'<td class="num">{fmt_metric(v.get("spearman"), ".2f")}</td>'
+                     f'<td class="num">{fmt_metric(v.get("gap_ratio"), ".2f", "x")}</td>'
+                     f'<td class="num">{fmt_metric(v.get("hit_rate"), ".0%")}</td></tr>')
+    if not rows:
+        return ""
+    return ('<h3>Does Jev\'s confidence mean anything?</h3>'
+            '<p class="muted">Split at the median confidence; the confident half should rank and call the sign '
+            'better.</p><div class="scroll"><table>'
+            '<tr><th>Answer</th><th>Confidence</th><th class="num">Filings</th><th class="num">Rank correlation</th>'
+            '<th class="num">Top 10% / bottom 50%</th><th class="num">Moved that way</th></tr>'
+            + rows + "</table></div>")
+
+
+def _confidence_problem(by_confidence: object) -> str | None:
+    if not isinstance(by_confidence, dict):
+        return "'by_confidence' not an object"
+    for answer, split in by_confidence.items():
+        if answer not in CONFIDENCE_METRICS:
+            continue  # a split a newer report adds; the table doesn't show it
+        if not (isinstance(split, dict) and _is_number(split.get("median")) and math.isfinite(split["median"])):
+            return f"confidence split {answer!r} needs a numeric 'median'"
+        for half in ("low", "high"):
+            v = split.get(half)
+            if not (isinstance(v, dict) and _is_number(v.get("n"))
+                    and all(v.get(k) is None or _is_number(v[k]) for k in CONFIDENCE_METRICS[answer])):
+                return f"confidence split {answer!r} needs a {half!r} half with numeric 'n' and metrics"
+    return None
+
+
 def _coverage_note(report: dict) -> str:
     """How many scored filings the evaluation left out for lack of prices; empty in older reports."""
     parts = []
@@ -338,6 +385,7 @@ def build(conn: sqlite3.Connection, report: dict | None, now: datetime | None = 
             + rows + "</table></div></details>"
             + _by_event_table(report.get("by_event"))
             + _by_direction_table(report.get("by_direction"))
+            + _by_confidence_table(report.get("by_confidence"))
             + f'<p class="muted">Item-code rule ({report["rule_flagged"]:,} flags): '
             f'lift {fmt_metric(report.get("rule_lift"), ".2f", "x")}. '
             f'Jev at the same alert volume: lift {fmt_metric(report.get("jev_lift_same_budget"), ".2f", "x")}.</p>'
@@ -431,4 +479,7 @@ def _report_problem(report: dict) -> str | None:
                     and (v.get("material_hit_rate") is None
                          or (_is_number(v["material_hit_rate"]) and _is_number(v.get("material_n"))))):
                 return f"direction {k!r} needs numeric 'n' and 'mean_ar'"
+    by_confidence = report.get("by_confidence")  # optional: older reports don't have it
+    if by_confidence is not None:
+        return _confidence_problem(by_confidence)
     return None
