@@ -888,8 +888,8 @@ def test_format_report_lists_directions_in_a_fixed_order():
     start = lines.index("By direction (5+ filings)")
     block = lines[start + 1:start + 5]
     assert block == [
-        "  good: +2.00% mean move, 100% moved that way  (n=20)",
-        "  bad: -3.00% mean move, 100% moved that way  (n=30)",
+        "  good: +2.00% mean move, 100% moved that way, 50% of all did  (n=20)",
+        "  bad: -3.00% mean move, 100% moved that way, 50% of all did  (n=30)",
         "  mixed: +0.00% mean move  (n=30)",
         "  neutral: +2.00% mean move  (n=10)",
     ]
@@ -973,11 +973,19 @@ def test_by_direction_base_rates_are_null_where_there_is_no_hit_rate():
 def test_format_report_shows_material_hit_rate_where_there_is_one():
     lines = format_report(evaluate(_material_split())).splitlines()
     good = next(line for line in lines if line.startswith("  good:"))
-    assert good.endswith("67% moved that way (100% of 10 scored 3+)  (n=30)")
+    assert good.endswith("67% moved that way, 50% of all did (100% of 10 scored 3+, 50% of all scored 3+ did)  (n=30)")
     mixed = next(line for line in lines if line.startswith("  mixed:"))
     assert "scored" not in mixed
     few = format_report(evaluate(_material_split(n_material=4))).splitlines()
     assert "scored" not in next(line for line in few if line.startswith("  good:"))
+
+
+def test_format_report_leaves_out_base_rates_a_report_does_not_have():
+    r = evaluate(_material_split())
+    for v in r.by_direction.values():
+        v["base_rate"] = v["material_base_rate"] = float("nan")
+    good = next(line for line in format_report(r).splitlines() if line.startswith("  good:"))
+    assert good.endswith("67% moved that way (100% of 10 scored 3+)  (n=30)")
 
 
 def test_format_report_omits_by_direction_block_when_empty():

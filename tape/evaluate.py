@@ -611,7 +611,8 @@ def _by_event_lines(by_event: dict[str, dict[str, float]]) -> list[str]:
 
 def _by_direction_lines(by_direction: dict[str, dict[str, float]]) -> list[str]:
     """Signed move by direction label, in a fixed order. A good label should average a rise and a bad one a fall;
-    the hit rate says how often the single filing went the way its label said."""
+    the hit rate says how often the single filing went the way its label said, and the base rate after it how often
+    any filing did."""
     if not by_direction:
         return []
     order = {label: i for i, label in enumerate(("good", "bad", "mixed", "neutral"))}
@@ -621,12 +622,20 @@ def _by_direction_lines(by_direction: dict[str, dict[str, float]]) -> list[str]:
         v = by_direction[label]
         hit_text = ""
         if label in DIRECTION_SIGN:
-            hit_text = f", {fmt_metric(v.get('hit_rate'), '.0%')} moved that way"
+            hit_text = f", {fmt_metric(v.get('hit_rate'), '.0%')} moved that way{_base_text(v.get('base_rate'), 'all')}"
             material_hit = v.get("material_hit_rate")
             if material_hit is not None and math.isfinite(material_hit):
-                hit_text += f" ({material_hit:.0%} of {v['material_n']} scored {MATERIAL_SCORE:g}+)"
+                hit_text += (f" ({material_hit:.0%} of {v['material_n']} scored {MATERIAL_SCORE:g}+"
+                             f"{_base_text(v.get('material_base_rate'), f'all scored {MATERIAL_SCORE:g}+')})")
         lines.append(f"  {label}: {v['mean_ar']:+.2%} mean move{hit_text}  (n={v['n']})")
     return lines
+
+
+def _base_text(rate: float | None, over: str) -> str:
+    """", 56% of all did" after a hit rate, or nothing when there is no base rate to compare it with."""
+    if rate is None or not math.isfinite(rate):
+        return ""
+    return f", {rate:.0%} of {over} did"
 
 
 def _by_confidence_lines(by_confidence: dict[str, dict]) -> list[str]:
