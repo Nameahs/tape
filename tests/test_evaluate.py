@@ -11,6 +11,7 @@ from tape import db
 from tape.evaluate import (
     ET,
     MATERIAL_SCORE,
+    MIN_CONFIDENCE_HALF,
     MIN_OUTCOMES,
     UNPRICED_SQL,
     NotEnoughOutcomes,
@@ -951,3 +952,84 @@ def test_format_report_omits_by_direction_block_when_empty():
     df = _directed()
     df["direction"] = [f"d{i % 30}" for i in range(len(df))]  # 3 filings each, none qualify
     assert "By direction" not in format_report(evaluate(df))
+
+
+def _confident(n: int = 200, seed: int = 3) -> pd.DataFrame:
+    """Half the filings carry confidence 0.9 and track their score; the other half carry 0.4 and are noise.
+    Direction: good and bad throughout, right every time when confident and wrong every time otherwise."""
+    df = _frame(signal=0.0, n=n, seed=seed)
+    rng = np.random.default_rng(seed + 100)  # not _frame's seed, whose first draw is the scores
+    sure = np.arange(n) % 2 == 0
+    df["materiality_confidence"] = np.where(sure, 0.9, 0.4)
+    df["direction_confidence"] = np.where(sure, 0.8, 0.3)
+    move = np.where(sure, 0.005 * df["materiality"], rng.uniform(0.0, 0.03, n))
+    df["direction"] = np.where(np.arange(n) % 4 < 2, "good", "bad")
+    sign = np.where(df["direction"] == "good", 1.0, -1.0) * np.where(sure, 1.0, -1.0)
+    df["abnormal_return"] = sign * move
+    df["abs_ar"] = move
+    return df
+
+
+def test_by_confidence_splits_ranking_and_hit_rate_at_the_median():
+    c = evaluate(_confident()).by_confidence
+    m, d = c["materiality"], c["direction"]
+    assert m["median"] == pytest.approx(0.65) and d["median"] == pytest.approx(0.55)
+    assert (m["low"]["n"], m["high"]["n"]) == (100, 100)
+    assert m["high"]["spearman"] == pytest.approx(1.0) and abs(m["low"]["spearman"]) < 0.3
+    assert m["high"]["gap_ratio"] > 2 > m["low"]["gap_ratio"]
+    assert (d["low"]["n"], d["high"]["n"]) == (100, 100)
+    assert (d["low"]["hit_rate"], d["high"]["hit_rate"]) == (0.0, 1.0)
+
+
+def test_by_confidence_direction_ignores_labels_without_a_call():
+    df = _confident()
+    df.loc[df.index[:40], "direction"] = "mixed"
+    d = evaluate(df).by_confidence["direction"]
+    assert d["low"]["n"] + d["high"]["n"] == 160
+
+
+def test_by_confidence_ties_at_the_median_go_to_the_high_half():
+    df = _confident()
+    df["materiality_confidence"] = [0.2] * 30 + [0.4] * 100 + [0.9] * 70
+    m = evaluate(df).by_confidence["materiality"]
+    assert m["median"] == pytest.approx(0.4)
+    assert (m["low"]["n"], m["high"]["n"]) == (30, 170)
+
+
+def test_by_confidence_is_left_out_without_enough_confidences():
+    df = _confident()
+    df.loc[df.index[: len(df) - 2 * MIN_CONFIDENCE_HALF + 1], ["materiality_confidence", "direction_confidence"]] = None
+    assert evaluate(df).by_confidence == {}
+    assert evaluate(_frame(signal=1.0)).by_confidence == {}  # older frames carry no confidence at all
+
+
+def test_by_confidence_is_left_out_when_one_side_is_too_small():
+    df = _confident()
+    df["materiality_confidence"] = 0.9
+    df.loc[df.index[:MIN_CONFIDENCE_HALF - 1], "materiality_confidence"] = 0.4
+    assert "materiality" not in evaluate(df).by_confidence
+
+
+def test_by_confidence_in_json_and_terminal():
+    r = evaluate(_confident())
+    data = _strict_loads(r.to_json())
+    assert data["by_confidence"]["direction"]["high"] == {"n": 100, "hit_rate": 1.0}
+    lines = format_report(r).splitlines()
+    start = lines.index("By Jev's confidence (split at the median)")
+    block = lines[start + 1:start + 5]
+    assert block[0].startswith("  materiality below 0.65: Spearman ") and block[0].endswith("(n=100)")
+    assert block[1].startswith("  materiality 0.65+: Spearman 1.00, top 10% vs bottom 50% ")
+    assert block[2:] == [
+        "  direction below 0.55: 0% of good and bad calls moved that way  (n=100)",
+        "  direction 0.55+: 100% of good and bad calls moved that way  (n=100)",
+    ]
+    assert "By Jev's confidence" not in format_report(evaluate(_frame(signal=1.0)))
+
+
+def test_load_frame_carries_the_confidences(conn):
+    f = make_filing(1)
+    db.upsert_filing(conn, f)
+    db.upsert_score(conn, make_score(f.accession_no, materiality_confidence=0.7, direction_confidence=None))
+    conn.execute("INSERT INTO outcomes VALUES (?, '2026-10-07', -0.05, 0.01, -0.06, 0.06)", (f.accession_no,))
+    row = load_frame(conn).iloc[0]
+    assert row["materiality_confidence"] == 0.7 and pd.isna(row["direction_confidence"])

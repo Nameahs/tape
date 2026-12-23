@@ -52,6 +52,9 @@ DIRECTION_SIGN = {"good": 1, "bad": -1}
 # Lowest score counted as material news for the direction backtest: level 3, "real news investors would note".
 # Below it the next-day move is mostly market noise, so its sign says little about whether the label was right.
 MATERIAL_SCORE = 3.0
+# Fewest filings each side of a confidence split needs. Scores from before confidence was stored have none, so the
+# split is left out until enough newer ones have outcomes; below this a half's Spearman or hit rate is mostly noise.
+MIN_CONFIDENCE_HALF = MIN_OUTCOMES
 
 
 # Scored filings with a ticker and no outcome, accepted at or after an instant. Unpriceable filings
@@ -254,7 +257,8 @@ def load_frame(conn: sqlite3.Connection) -> pd.DataFrame:
     return pd.read_sql_query(
         """
         SELECT f.accession_no, f.ticker, f.items, s.materiality, s.event, s.direction, s.surprise, s.cost_usd,
-               s.latency_ms, o.event_day, o.abnormal_return, o.abs_abnormal_return AS abs_ar
+               s.latency_ms, s.materiality_confidence, s.direction_confidence, o.event_day, o.abnormal_return,
+               o.abs_abnormal_return AS abs_ar
         FROM outcomes o JOIN scores s USING (accession_no) JOIN filings f USING (accession_no)
         """,
         conn,
@@ -317,6 +321,11 @@ class Report:
     # material_n and material_hit_rate are the same over filings scored MATERIAL_SCORE or higher; the hit rate is
     # None when fewer than MIN_GROUP of them are left.
     by_direction: dict[str, dict[str, float]] = field(default_factory=dict)
+    # Whether Jev's confidence means anything: filings split at the median confidence, below it ("low") and at or
+    # above it ("high"). "materiality" gives each half's n, spearman and gap_ratio; "direction" gives each half's n
+    # and hit_rate over good and bad labels. A key is absent when either half would have fewer than
+    # MIN_CONFIDENCE_HALF filings (scores stored before confidence was recorded have none).
+    by_confidence: dict[str, dict] = field(default_factory=dict)
 
     def to_json(self) -> str:
         # Undefined metrics (no rule flags, all scores tied, ...) are NaN in memory. Bare NaN tokens
@@ -442,6 +451,7 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
         for ev, g in df.groupby("event") if len(g) >= MIN_GROUP
     }
     by_direction = _by_direction(df["direction"], df["abnormal_return"], df["materiality"], cap)
+    by_confidence = _by_confidence(df, move)
 
     return Report(
         n=n,
@@ -467,6 +477,7 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
         abs_ar_cap=cap,
         capped=capped,
         by_direction=by_direction,
+        by_confidence=by_confidence,
     )
 
 
@@ -501,6 +512,57 @@ def _by_direction(direction: pd.Series, ar: pd.Series, materiality: pd.Series,
     return out
 
 
+def _confidence_split(conf: pd.Series) -> tuple[float, pd.Index, pd.Index] | None:
+    """The median of the known confidences and the rows below it and at or above it, or None when either side
+    would be smaller than MIN_CONFIDENCE_HALF. Ties at the median go to the high side, so a confidence Jev gives
+    to most filings can leave the halves uneven; each half reports its own n.
+    """
+    known = conf.dropna()
+    if len(known) < 2 * MIN_CONFIDENCE_HALF:
+        return None
+    median = float(known.median())
+    low, high = known.index[known < median], known.index[known >= median]
+    if min(len(low), len(high)) < MIN_CONFIDENCE_HALF:
+        return None
+    return median, low, high
+
+
+def _confidence_column(df: pd.DataFrame, name: str) -> pd.Series:
+    """A confidence column as floats, all NaN when the frame doesn't carry it."""
+    if name not in df:
+        return pd.Series(np.nan, index=df.index)
+    return pd.to_numeric(df[name], errors="coerce")
+
+
+def _by_confidence(df: pd.DataFrame, move: pd.Series) -> dict[str, dict]:
+    """Ranking quality on each side of the median materiality confidence, and the direction hit rate on each side
+    of the median direction confidence. If confidence means anything, the high half should rank better and call
+    the sign more often; if it doesn't, passing it to the agent only adds noise to the briefs.
+
+    `move` is the capped |abnormal return| the overall gap uses; Spearman uses the raw moves, as it does overall.
+    """
+    out: dict[str, dict] = {}
+    split = _confidence_split(_confidence_column(df, "materiality_confidence"))
+    if split:
+        median, *halves = split
+        out["materiality"] = {"median": median} | {
+            name: {"n": int(len(idx)), "spearman": spearman(df.loc[idx, "materiality"], df.loc[idx, "abs_ar"]),
+                   "gap_ratio": _gap(df.loc[idx, "materiality"], move.loc[idx])}
+            for name, idx in zip(("low", "high"), halves, strict=True)
+        }
+    called = df["direction"].isin(list(DIRECTION_SIGN))
+    split = _confidence_split(_confidence_column(df, "direction_confidence")[called])
+    if split:
+        median, *halves = split
+        sign = df["direction"].map(DIRECTION_SIGN)
+        hit = np.sign(df["abnormal_return"]) == sign
+        out["direction"] = {"median": median} | {
+            name: {"n": int(len(idx)), "hit_rate": float(hit.loc[idx].mean())}
+            for name, idx in zip(("low", "high"), halves, strict=True)
+        }
+    return out
+
+
 def format_report(r: Report) -> str:
     lines = [
         f"Filings evaluated: {r.n}{_coverage_text(r)}",
@@ -510,6 +572,7 @@ def format_report(r: Report) -> str:
         *(f"  {k}: {v['mean_abs_ar']:.2%}  (n={v['n']})" for k, v in sorted(r.by_score.items())),
         *_by_event_lines(r.by_event),
         *_by_direction_lines(r.by_direction),
+        *_by_confidence_lines(r.by_confidence),
         "",
         f"Top 10% vs bottom 50%:  {r.top10_mean:.2%} vs {r.bottom50_mean:.2%}  = {fmt_metric(r.gap_ratio, '.2f', 'x')}"
         f"  ({_ci_text(r)}; random {fmt_metric(r.random_gap_ratio, '.2f', 'x')})",
@@ -553,6 +616,26 @@ def _by_direction_lines(by_direction: dict[str, dict[str, float]]) -> list[str]:
             if material_hit is not None and math.isfinite(material_hit):
                 hit_text += f" ({material_hit:.0%} of {v['material_n']} scored {MATERIAL_SCORE:g}+)"
         lines.append(f"  {label}: {v['mean_ar']:+.2%} mean move{hit_text}  (n={v['n']})")
+    return lines
+
+
+def _by_confidence_lines(by_confidence: dict[str, dict]) -> list[str]:
+    """Each confidence split as two lines, below the median and at or above it."""
+    if not by_confidence:
+        return []
+    lines = ["", "By Jev's confidence (split at the median)"]
+    m = by_confidence.get("materiality")
+    if m:
+        for name, label in (("low", f"below {m['median']:.2f}"), ("high", f"{m['median']:.2f}+")):
+            v = m[name]
+            lines.append(f"  materiality {label}: Spearman {fmt_metric(v['spearman'], '.2f')}, "
+                         f"top 10% vs bottom 50% {fmt_metric(v['gap_ratio'], '.2f', 'x')}  (n={v['n']})")
+    d = by_confidence.get("direction")
+    if d:
+        for name, label in (("low", f"below {d['median']:.2f}"), ("high", f"{d['median']:.2f}+")):
+            v = d[name]
+            lines.append(f"  direction {label}: {fmt_metric(v['hit_rate'], '.0%')} of good and bad calls "
+                         f"moved that way  (n={v['n']})")
     return lines
 
 
