@@ -260,6 +260,9 @@ def _material_hit(v: dict) -> str:
 
 # The metrics each confidence split reports per half; anything else in a half is ignored.
 CONFIDENCE_METRICS = {"materiality": ("spearman", "gap_ratio"), "direction": ("hit_rate",)}
+# Each split's interval for high minus low: its key prefix, what it measures, and how a bound is formatted.
+CONFIDENCE_DIFF = {"materiality": ("spearman_diff_ci", "rank correlation", "+.2f"),
+                   "direction": ("hit_rate_diff_ci", "moved that way", "+.0%")}
 
 
 def _by_confidence_table(by_confidence: dict | None) -> str:
@@ -267,11 +270,12 @@ def _by_confidence_table(by_confidence: dict | None) -> str:
     scores that carry a confidence."""
     if not by_confidence:
         return ""
-    rows = ""
+    rows, diffs = "", []
     for answer in CONFIDENCE_METRICS:
         split = by_confidence.get(answer)
         if not split:
             continue
+        diffs.append(_confidence_diff(answer, split))
         median = split["median"]
         for half, label in (("low", f"below {median:.2f}"), ("high", f"{median:.2f}+")):
             v = split[half]
@@ -286,7 +290,19 @@ def _by_confidence_table(by_confidence: dict | None) -> str:
             'better.</p><div class="scroll"><table>'
             '<tr><th>Answer</th><th>Confidence</th><th class="num">Filings</th><th class="num">Rank correlation</th>'
             '<th class="num">Top 10% / bottom 50%</th><th class="num">Moved that way</th></tr>'
-            + rows + "</table></div>")
+            + rows + "</table></div>"
+            f'<p class="muted">High minus low, 90% CI: {"; ".join(diffs)}.</p>')
+
+
+def _confidence_diff(answer: str, split: dict) -> str:
+    """"rank correlation +0.05 to +0.31", marked when it spans 0 (no evidence either way); n/a in older reports."""
+    key, label, spec = CONFIDENCE_DIFF[answer]
+    low, high = split.get(f"{key}_low"), split.get(f"{key}_high")
+    if not (isinstance(low, (int, float)) and isinstance(high, (int, float)) and _is_number(low)
+            and _is_number(high) and math.isfinite(low) and math.isfinite(high)):
+        return f"{label} n/a"
+    text = f"{label} {low:{spec}} to {high:{spec}}"
+    return text + " (no clear difference)" if low <= 0 <= high else text
 
 
 def _confidence_problem(by_confidence: object) -> str | None:
@@ -302,6 +318,9 @@ def _confidence_problem(by_confidence: object) -> str | None:
             if not (isinstance(v, dict) and _is_number(v.get("n"))
                     and all(v.get(k) is None or _is_number(v[k]) for k in CONFIDENCE_METRICS[answer])):
                 return f"confidence split {answer!r} needs a {half!r} half with numeric 'n' and metrics"
+        key = CONFIDENCE_DIFF[answer][0]
+        if not all(split.get(k) is None or _is_number(split[k]) for k in (f"{key}_low", f"{key}_high")):
+            return f"confidence split {answer!r} has a non-numeric {key!r} bound"
     return None
 
 
