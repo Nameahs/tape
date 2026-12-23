@@ -888,8 +888,8 @@ def test_format_report_lists_directions_in_a_fixed_order():
     start = lines.index("By direction (5+ filings)")
     block = lines[start + 1:start + 5]
     assert block == [
-        "  good: +2.00% mean move, 100% moved that way  (n=20)",
-        "  bad: -3.00% mean move, 100% moved that way  (n=30)",
+        "  good: +2.00% mean move, 100% moved that way, 50% of all did  (n=20)",
+        "  bad: -3.00% mean move, 100% moved that way, 50% of all did  (n=30)",
         "  mixed: +0.00% mean move  (n=30)",
         "  neutral: +2.00% mean move  (n=10)",
     ]
@@ -938,14 +938,54 @@ def test_by_direction_material_hit_rate_is_null_for_labels_without_a_call():
     assert data["by_direction"]["mixed"]["material_hit_rate"] is None
 
 
+def test_by_direction_base_rate_is_the_share_of_all_filings_that_moved_that_way():
+    r = evaluate(_directed(n_good=40, n_bad=20, n_mixed=30))  # 40 + 15 rose, 20 + 15 fell
+    assert r.by_direction["good"]["base_rate"] == pytest.approx(55 / 90)
+    assert r.by_direction["bad"]["base_rate"] == pytest.approx(35 / 90)
+
+
+def test_by_direction_base_rate_counts_a_flat_move_for_neither_side():
+    df = _directed()
+    df.loc[df.index[:10], "abnormal_return"] = 0.0  # ten good filings that didn't move
+    r = evaluate(df)
+    assert r.by_direction["good"]["base_rate"] == pytest.approx(35 / 90)
+    assert r.by_direction["bad"]["base_rate"] == pytest.approx(45 / 90)
+
+
+def test_by_direction_material_base_rate_is_over_every_material_filing():
+    df = _material_split()
+    rising_mixed = df.index[(df["direction"] == "mixed") & (df["abnormal_return"] > 0)]
+    df.loc[rising_mixed, "materiality"] = 4.0  # 10 good + 15 mixed rose, 10 bad fell
+    by_direction = evaluate(df).by_direction
+    good, bad = by_direction["good"], by_direction["bad"]
+    assert good["material_base_rate"] == pytest.approx(25 / 35)
+    assert bad["material_base_rate"] == pytest.approx(10 / 35)
+
+
+def test_by_direction_base_rates_are_null_where_there_is_no_hit_rate():
+    data = _strict_loads(evaluate(_material_split(n_material=4)).to_json())
+    assert data["by_direction"]["mixed"]["base_rate"] is None
+    assert data["by_direction"]["mixed"]["material_base_rate"] is None
+    assert data["by_direction"]["good"]["base_rate"] is not None
+    assert data["by_direction"]["good"]["material_base_rate"] is None  # too few material good filings
+
+
 def test_format_report_shows_material_hit_rate_where_there_is_one():
     lines = format_report(evaluate(_material_split())).splitlines()
     good = next(line for line in lines if line.startswith("  good:"))
-    assert good.endswith("67% moved that way (100% of 10 scored 3+)  (n=30)")
+    assert good.endswith("67% moved that way, 50% of all did (100% of 10 scored 3+, 50% of all scored 3+ did)  (n=30)")
     mixed = next(line for line in lines if line.startswith("  mixed:"))
     assert "scored" not in mixed
     few = format_report(evaluate(_material_split(n_material=4))).splitlines()
     assert "scored" not in next(line for line in few if line.startswith("  good:"))
+
+
+def test_format_report_leaves_out_base_rates_a_report_does_not_have():
+    r = evaluate(_material_split())
+    for v in r.by_direction.values():
+        v["base_rate"] = v["material_base_rate"] = float("nan")
+    good = next(line for line in format_report(r).splitlines() if line.startswith("  good:"))
+    assert good.endswith("67% moved that way (100% of 10 scored 3+)  (n=30)")
 
 
 def test_format_report_omits_by_direction_block_when_empty():

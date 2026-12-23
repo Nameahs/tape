@@ -319,7 +319,8 @@ class Report:
     # Signed next-day move by Jev's direction label (MIN_GROUP+ filings): n, mean_ar (abnormal return clipped to
     # +/- abs_ar_cap), and hit_rate, the share that moved the way the label says (None for mixed and neutral).
     # material_n and material_hit_rate are the same over filings scored MATERIAL_SCORE or higher; the hit rate is
-    # None when fewer than MIN_GROUP of them are left.
+    # None when fewer than MIN_GROUP of them are left. base_rate and material_base_rate are what a label-blind call
+    # would score: the share of all evaluated filings (or all scored MATERIAL_SCORE+) that moved the label's way.
     by_direction: dict[str, dict[str, float]] = field(default_factory=dict)
     # Whether Jev's confidence means anything: filings split at the median confidence, below it ("low") and at or
     # above it ("high"). "materiality" gives each half's n, spearman and gap_ratio; "direction" gives each half's n
@@ -484,15 +485,21 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
 def _by_direction(direction: pd.Series, ar: pd.Series, materiality: pd.Series,
                   cap: float) -> dict[str, dict[str, float]]:
     """Mean signed abnormal return and hit rate for each direction label with MIN_GROUP or more filings, and the
-    hit rate again over just the filings scored MATERIAL_SCORE or higher.
+    hit rate again over just the filings scored MATERIAL_SCORE or higher. Each hit rate comes with its base rate:
+    the share of every evaluated filing (or every material one) that moved the label's way, whatever its label.
 
     The mean clips both tails at the cap used for the absolute moves, for the same reason: one buyout or
     collapse would otherwise set a group's average. A filing that moved exactly 0 counts as a miss.
     The material hit rate is the one that says whether a brief's tone can be trusted: briefs go out for material
     filings, and a label that is right on those and random on routine ones would otherwise read as barely better
     than a coin flip.
+    The base rate is the bar a hit rate has to clear, not 50%: the share of filings that beat SPY on their event
+    day drifts with the sample (dilutive financings push it down, a small-cap rally up), so a 58% hit rate for
+    good is little skill if 56% of all filings rose anyway.
     """
     signed = ar.clip(lower=-cap, upper=cap) if math.isfinite(cap) else ar
+    moved_all = np.sign(ar)
+    is_material = materiality >= MATERIAL_SCORE
     out = {}
     for label, g in signed.groupby(direction):
         if len(g) < MIN_GROUP:
@@ -508,6 +515,9 @@ def _by_direction(direction: pd.Series, ar: pd.Series, materiality: pd.Series,
             "material_n": material_n,
             "material_hit_rate": (float((moved[material] == sign).mean())
                                   if sign and material_n >= MIN_GROUP else float("nan")),
+            "base_rate": float((moved_all == sign).mean()) if sign else float("nan"),
+            "material_base_rate": (float((moved_all[is_material] == sign).mean())
+                                   if sign and material_n >= MIN_GROUP else float("nan")),
         }
     return out
 
@@ -601,7 +611,8 @@ def _by_event_lines(by_event: dict[str, dict[str, float]]) -> list[str]:
 
 def _by_direction_lines(by_direction: dict[str, dict[str, float]]) -> list[str]:
     """Signed move by direction label, in a fixed order. A good label should average a rise and a bad one a fall;
-    the hit rate says how often the single filing went the way its label said."""
+    the hit rate says how often the single filing went the way its label said, and the base rate after it how often
+    any filing did."""
     if not by_direction:
         return []
     order = {label: i for i, label in enumerate(("good", "bad", "mixed", "neutral"))}
@@ -611,12 +622,20 @@ def _by_direction_lines(by_direction: dict[str, dict[str, float]]) -> list[str]:
         v = by_direction[label]
         hit_text = ""
         if label in DIRECTION_SIGN:
-            hit_text = f", {fmt_metric(v.get('hit_rate'), '.0%')} moved that way"
+            hit_text = f", {fmt_metric(v.get('hit_rate'), '.0%')} moved that way{_base_text(v.get('base_rate'), 'all')}"
             material_hit = v.get("material_hit_rate")
             if material_hit is not None and math.isfinite(material_hit):
-                hit_text += f" ({material_hit:.0%} of {v['material_n']} scored {MATERIAL_SCORE:g}+)"
+                hit_text += (f" ({material_hit:.0%} of {v['material_n']} scored {MATERIAL_SCORE:g}+"
+                             f"{_base_text(v.get('material_base_rate'), f'all scored {MATERIAL_SCORE:g}+')})")
         lines.append(f"  {label}: {v['mean_ar']:+.2%} mean move{hit_text}  (n={v['n']})")
     return lines
+
+
+def _base_text(rate: float | None, over: str) -> str:
+    """", 56% of all did" after a hit rate, or nothing when there is no base rate to compare it with."""
+    if rate is None or not math.isfinite(rate):
+        return ""
+    return f", {rate:.0%} of {over} did"
 
 
 def _by_confidence_lines(by_confidence: dict[str, dict]) -> list[str]:

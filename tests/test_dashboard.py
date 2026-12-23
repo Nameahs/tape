@@ -146,6 +146,8 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01, "material_hit_rate": 0.6}}}, "direction 'bad'"),
     ({**REPORT, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01, "material_n": 7,
                                          "material_hit_rate": "60%"}}}, "direction 'bad'"),
+    ({**REPORT, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01, "base_rate": "47%"}}}, "direction 'bad'"),
+    ({**REPORT, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01, "material_base_rate": [0.5]}}}, "direction 'bad'"),
     ({**REPORT, "by_confidence": [1]}, "'by_confidence' not an object"),
     ({**REPORT, "by_confidence": {"materiality": {"low": {"n": 3}, "high": {"n": 3}}}}, "split 'materiality'"),
     ({**REPORT, "by_confidence": {"direction": {"median": 0.5, "low": {"n": 30, "hit_rate": 0.5}}}},
@@ -367,7 +369,8 @@ def test_write_shows_event_table_from_a_report_on_disk(conn, tmp_path):
 
 BY_DIRECTION = {
     "mixed": {"n": 80, "mean_ar": 0.001, "hit_rate": None},
-    "bad": {"n": 55, "mean_ar": -0.0213, "hit_rate": 0.64, "material_n": 1234, "material_hit_rate": 0.71},
+    "bad": {"n": 55, "mean_ar": -0.0213, "hit_rate": 0.64, "material_n": 1234, "material_hit_rate": 0.71,
+            "base_rate": 0.47, "material_base_rate": 0.52},
     "good": {"n": 140, "mean_ar": 0.0087, "hit_rate": 0.58},
     "<y>": {"n": 6, "mean_ar": 0.0, "hit_rate": None},
 }
@@ -393,6 +396,17 @@ def test_build_shows_material_hit_rate_and_na_without_one(conn):
     assert "71% of 1,234" in bad_row
     good_row = html[html.index("<td>good</td>"):].split("</tr>")[0]  # a report from before the column
     assert good_row.endswith('<td class="num">n/a</td>')
+
+
+def test_build_shows_base_rates_beside_the_hit_rates(conn):
+    html = build(conn, {**REPORT, "by_direction": BY_DIRECTION}, NOW)
+    assert "All filings, score 3+" in html
+    bad_row = html[html.index("<td>bad</td>"):].split("</tr>")[0]
+    cells = bad_row.split('<td class="num">')[1:]
+    assert [c.removesuffix("</td>") for c in cells[2:]] == ["64%", "47%", "71% of 1,234", "52%"]
+    good_row = html[html.index("<td>good</td>"):].split("</tr>")[0]  # a report from before the base rates
+    cells = good_row.split('<td class="num">')[1:]
+    assert [c.removesuffix("</td>") for c in cells[2:]] == ["58%", "n/a", "n/a", "n/a"]
 
 
 @pytest.mark.parametrize("by_direction", [None, {}])

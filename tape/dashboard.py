@@ -238,12 +238,17 @@ def _by_direction_table(by_direction: dict | None) -> str:
     rows = "".join(
         f'<tr><td>{escape(label)}</td><td class="num">{v["n"]:,}</td><td class="num">{v["mean_ar"]:+.2%}</td>'
         f'<td class="num">{fmt_metric(v.get("hit_rate"), ".0%")}</td>'
-        f'<td class="num">{_material_hit(v)}</td></tr>'
+        f'<td class="num">{fmt_metric(v.get("base_rate"), ".0%")}</td>'
+        f'<td class="num">{_material_hit(v)}</td>'
+        f'<td class="num">{fmt_metric(v.get("material_base_rate"), ".0%")}</td></tr>'
         for label, v in sorted(by_direction.items(), key=lambda kv: (order.get(kv[0], len(order)), kv[0]))
     )
-    return ('<h3>Does the direction call get the sign right?</h3><div class="scroll"><table>'
+    return ('<h3>Does the direction call get the sign right?</h3>'
+            '<p class="muted">"All filings" is how many moved that way whatever their label: the bar a hit rate has '
+            'to clear.</p><div class="scroll"><table>'
             '<tr><th>Direction</th><th class="num">Filings</th><th class="num">Mean abnormal return</th>'
-            '<th class="num">Moved that way</th><th class="num">Moved that way, score 3+</th></tr>'
+            '<th class="num">Moved that way</th><th class="num">All filings</th>'
+            '<th class="num">Moved that way, score 3+</th><th class="num">All filings, score 3+</th></tr>'
             + rows + "</table></div>")
 
 
@@ -477,7 +482,8 @@ def _report_problem(report: dict) -> str | None:
                     and math.isfinite(v["mean_ar"])
                     and (v.get("hit_rate") is None or _is_number(v["hit_rate"]))
                     and (v.get("material_hit_rate") is None
-                         or (_is_number(v["material_hit_rate"]) and _is_number(v.get("material_n"))))):
+                         or (_is_number(v["material_hit_rate"]) and _is_number(v.get("material_n"))))
+                    and all(v.get(k) is None or _is_number(v[k]) for k in ("base_rate", "material_base_rate"))):
                 return f"direction {k!r} needs numeric 'n' and 'mean_ar'"
     by_confidence = report.get("by_confidence")  # optional: older reports don't have it
     if by_confidence is not None:
