@@ -113,7 +113,7 @@ The test: do higher Jev materiality scores line up with bigger next-day stock mo
 | Mean absolute abnormal return, top 10% vs bottom 50% | The headline gap |
 | Rank correlation (Spearman) between score and move | Does the whole ranking work, not just the top |
 | Hit rate: share of top-10 daily picks that moved over 3%, pooled over days with more than 10 filings | Would the Telegram pings have been worth reading |
-| Mean signed abnormal return by direction label, and the share of `good` and `bad` filings that moved that way (labels with 5+ filings; the mean is clipped at the same cap, on both tails), and that share again over filings scored 3+, the news briefs go out for | Can the brief's tone be trusted |
+| Mean signed abnormal return by direction label, and the share of `good` and `bad` filings that moved that way (labels with 5+ filings; the mean is clipped at the same cap, on both tails), and that share again over filings scored 3+, the news briefs go out for; each share next to its base rate, the share of all evaluated (or all 3+) filings that moved that way whatever their label | Can the brief's tone be trusted, and is it better than a label-blind guess |
 | Spearman and the top 10% / bottom 50% gap on each side of the median materiality confidence, and the direction hit rate on each side of the median direction confidence (each half needs 20+ filings; scores stored before confidence was recorded are left out) | Does a low-confidence score deserve less trust, or is passing confidence to the agent just noise |
 | Cost per filing and latency | Proof it is cheap enough to run on everything |
 
