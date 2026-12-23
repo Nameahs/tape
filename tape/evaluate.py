@@ -324,8 +324,10 @@ class Report:
     by_direction: dict[str, dict[str, float]] = field(default_factory=dict)
     # Whether Jev's confidence means anything: filings split at the median confidence, below it ("low") and at or
     # above it ("high"). "materiality" gives each half's n, spearman and gap_ratio; "direction" gives each half's n
-    # and hit_rate over good and bad labels. A key is absent when either half would have fewer than
-    # MIN_CONFIDENCE_HALF filings (scores stored before confidence was recorded have none).
+    # and hit_rate over good and bad labels. Each also has a 90% bootstrap interval for high minus low:
+    # spearman_diff_ci_low/high and hit_rate_diff_ci_low/high (null when no resample defines the difference).
+    # A key is absent when either half would have fewer than MIN_CONFIDENCE_HALF filings (scores stored before
+    # confidence was recorded have none).
     by_confidence: dict[str, dict] = field(default_factory=dict)
 
     def to_json(self) -> str:
@@ -376,12 +378,61 @@ def bootstrap_gap_ci(score: pd.Series, move: pd.Series, resamples: int = 1000, l
     bottom = ranked[:, bottom_start:].mean(axis=1)
     with np.errstate(divide="ignore", invalid="ignore"):
         gaps = np.where(bottom > 0, top / bottom, np.nan)
-    gaps = gaps[np.isfinite(gaps)]
-    if not len(gaps):
+    return _percentile_ci(gaps, level)
+
+
+def _percentile_ci(values: np.ndarray, level: float) -> tuple[float, float]:
+    """The central `level` interval of the finite bootstrap draws, or NaNs when none is finite."""
+    values = values[np.isfinite(values)]
+    if not len(values):
         return float("nan"), float("nan")
     tail = (1 - level) / 2 * 100
-    low, high = np.percentile(gaps, [tail, 100 - tail])
+    low, high = np.percentile(values, [tail, 100 - tail])
     return float(low), float(high)
+
+
+def _row_spearman(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Spearman of each row of `x` against the same row of `y` (ties get average ranks, as in `spearman`); NaN for
+    a row where either side is constant."""
+    rx = pd.DataFrame(x).rank(axis=1).to_numpy(copy=True)
+    ry = pd.DataFrame(y).rank(axis=1).to_numpy(copy=True)
+    rx -= rx.mean(axis=1, keepdims=True)
+    ry -= ry.mean(axis=1, keepdims=True)
+    num = (rx * ry).sum(axis=1)
+    den = np.sqrt((rx * rx).sum(axis=1) * (ry * ry).sum(axis=1))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(den > 0, num / den, np.nan)
+
+
+def _resample(rng: np.random.Generator, n: int, resamples: int) -> np.ndarray:
+    return rng.integers(0, n, size=(resamples, n))
+
+
+def bootstrap_spearman_diff_ci(low: tuple[pd.Series, pd.Series], high: tuple[pd.Series, pd.Series],
+                               resamples: int = 1000, level: float = 0.90, seed: int = 7) -> tuple[float, float]:
+    """Percentile bootstrap interval for Spearman(high) - Spearman(low), each a (score, move) pair.
+
+    Rows are resampled within each half, so each half keeps its size. An interval that spans 0 means the two
+    halves' rank correlations can't be told apart on this sample.
+    """
+    rng = np.random.default_rng(seed)
+    draws = []
+    for x, y in (high, low):
+        xs, ys = x.to_numpy(dtype=float), y.to_numpy(dtype=float)
+        idx = _resample(rng, len(xs), resamples)
+        draws.append(_row_spearman(xs[idx], ys[idx]))
+    return _percentile_ci(draws[0] - draws[1], level)
+
+
+def bootstrap_rate_diff_ci(low: pd.Series, high: pd.Series, resamples: int = 1000, level: float = 0.90,
+                           seed: int = 7) -> tuple[float, float]:
+    """Percentile bootstrap interval for mean(high) - mean(low) of two boolean series, resampled within each."""
+    rng = np.random.default_rng(seed)
+    means = []
+    for hits in (high, low):
+        h = hits.to_numpy(dtype=float)
+        means.append(h[_resample(rng, len(h), resamples)].mean(axis=1))
+    return _percentile_ci(means[0] - means[1], level)
 
 
 def _lift(flag: pd.Series, move: pd.Series) -> float:
@@ -452,7 +503,7 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
         for ev, g in df.groupby("event") if len(g) >= MIN_GROUP
     }
     by_direction = _by_direction(df["direction"], df["abnormal_return"], df["materiality"], cap)
-    by_confidence = _by_confidence(df, move)
+    by_confidence = _by_confidence(df, move, seed)
 
     return Report(
         n=n,
@@ -544,12 +595,14 @@ def _confidence_column(df: pd.DataFrame, name: str) -> pd.Series:
     return pd.to_numeric(df[name], errors="coerce")
 
 
-def _by_confidence(df: pd.DataFrame, move: pd.Series) -> dict[str, dict]:
+def _by_confidence(df: pd.DataFrame, move: pd.Series, seed: int = 7) -> dict[str, dict]:
     """Ranking quality on each side of the median materiality confidence, and the direction hit rate on each side
     of the median direction confidence. If confidence means anything, the high half should rank better and call
     the sign more often; if it doesn't, passing it to the agent only adds noise to the briefs.
 
     `move` is the capped |abnormal return| the overall gap uses; Spearman uses the raw moves, as it does overall.
+    Each split also carries a 90% bootstrap interval for high minus low (Spearman for materiality, hit rate for
+    direction): each half has only about half the filings, so a gap between them can easily be sampling noise.
     """
     out: dict[str, dict] = {}
     split = _confidence_split(_confidence_column(df, "materiality_confidence"))
@@ -560,6 +613,9 @@ def _by_confidence(df: pd.DataFrame, move: pd.Series) -> dict[str, dict]:
                    "gap_ratio": _gap(df.loc[idx, "materiality"], move.loc[idx])}
             for name, idx in zip(("low", "high"), halves, strict=True)
         }
+        low, high = ((df.loc[idx, "materiality"], df.loc[idx, "abs_ar"]) for idx in halves)
+        ci = bootstrap_spearman_diff_ci(low, high, seed=seed)
+        out["materiality"] |= {"spearman_diff_ci_low": ci[0], "spearman_diff_ci_high": ci[1]}
     called = df["direction"].isin(list(DIRECTION_SIGN))
     split = _confidence_split(_confidence_column(df, "direction_confidence")[called])
     if split:
@@ -570,6 +626,9 @@ def _by_confidence(df: pd.DataFrame, move: pd.Series) -> dict[str, dict]:
             name: {"n": int(len(idx)), "hit_rate": float(hit.loc[idx].mean())}
             for name, idx in zip(("low", "high"), halves, strict=True)
         }
+        low_idx, high_idx = halves
+        ci = bootstrap_rate_diff_ci(hit.loc[low_idx], hit.loc[high_idx], seed=seed)
+        out["direction"] |= {"hit_rate_diff_ci_low": ci[0], "hit_rate_diff_ci_high": ci[1]}
     return out
 
 
