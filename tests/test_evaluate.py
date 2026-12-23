@@ -16,7 +16,10 @@ from tape.evaluate import (
     UNPRICED_SQL,
     NotEnoughOutcomes,
     PricesUnavailable,
+    _row_spearman,
     bootstrap_gap_ci,
+    bootstrap_rate_diff_ci,
+    bootstrap_spearman_diff_ci,
     compute_outcomes,
     evaluate,
     event_day,
@@ -1056,14 +1059,88 @@ def test_by_confidence_in_json_and_terminal():
     assert data["by_confidence"]["direction"]["high"] == {"n": 100, "hit_rate": 1.0}
     lines = format_report(r).splitlines()
     start = lines.index("By Jev's confidence (split at the median)")
-    block = lines[start + 1:start + 5]
+    block = lines[start + 1:start + 7]
     assert block[0].startswith("  materiality below 0.65: Spearman ") and block[0].endswith("(n=100)")
     assert block[1].startswith("  materiality 0.65+: Spearman 1.00, top 10% vs bottom 50% ")
-    assert block[2:] == [
+    assert block[2].startswith("  materiality high minus low Spearman: 90% CI +")
+    assert "no clear difference" not in block[2]
+    assert block[3:] == [
         "  direction below 0.55: 0% of good and bad calls moved that way  (n=100)",
         "  direction 0.55+: 100% of good and bad calls moved that way  (n=100)",
+        "  direction high minus low hit rate: 90% CI +100% to +100%",
     ]
     assert "By Jev's confidence" not in format_report(evaluate(_frame(signal=1.0)))
+
+
+def test_by_confidence_interval_excludes_0_when_the_confident_half_is_better():
+    c = evaluate(_confident()).by_confidence
+    m, d = c["materiality"], c["direction"]
+    assert 0.5 < m["spearman_diff_ci_low"] <= m["spearman_diff_ci_high"] <= 1.3
+    # Every confident call is right and every other one wrong, so no resample can change the difference.
+    assert (d["hit_rate_diff_ci_low"], d["hit_rate_diff_ci_high"]) == (1.0, 1.0)
+
+
+def test_by_confidence_interval_spans_0_when_confidence_means_nothing():
+    df = _frame(signal=1.0, n=300, seed=5)
+    rng = np.random.default_rng(11)
+    df["materiality_confidence"] = rng.uniform(0, 1, len(df))
+    df["direction_confidence"] = rng.uniform(0, 1, len(df))
+    c = evaluate(df).by_confidence
+    assert c["materiality"]["spearman_diff_ci_low"] < 0 < c["materiality"]["spearman_diff_ci_high"]
+    assert c["direction"]["hit_rate_diff_ci_low"] < 0 < c["direction"]["hit_rate_diff_ci_high"]
+
+
+def test_by_confidence_interval_is_null_when_a_half_never_ranks():
+    df = _confident()
+    sure = df["materiality_confidence"] == 0.9
+    df.loc[sure, "materiality"] = 3.0  # the confident half is all one score, so its Spearman is never defined
+    data = _strict_loads(evaluate(df).to_json())["by_confidence"]["materiality"]
+    assert data["spearman_diff_ci_low"] is None and data["spearman_diff_ci_high"] is None
+
+
+def test_row_spearman_matches_spearman_with_ties_and_constant_rows():
+    rng = np.random.default_rng(4)
+    x = rng.integers(1, 6, size=(50, 12)).astype(float)  # integer scores, so plenty of ties
+    y = rng.normal(size=(50, 12))
+    x[0] = 3.0  # a constant row has no rank order
+    got = _row_spearman(x, y)
+    want = [spearman(pd.Series(a), pd.Series(b)) for a, b in zip(x, y, strict=True)]
+    assert np.isnan(got[0]) and np.isnan(want[0])
+    np.testing.assert_allclose(got[1:], want[1:])
+
+
+def test_bootstrap_spearman_diff_ci_on_identical_halves_spans_0():
+    x = pd.Series(np.arange(40, dtype=float))
+    y = pd.Series(np.random.default_rng(2).normal(size=40))
+    low, high = bootstrap_spearman_diff_ci((x, y), (x, y))
+    assert low < 0 < high
+
+
+def test_bootstrap_rate_diff_ci_is_reproducible_and_ordered():
+    low = pd.Series([True] * 40 + [False] * 60)
+    high = pd.Series([True] * 70 + [False] * 30)
+    ci = bootstrap_rate_diff_ci(low, high)
+    assert ci == bootstrap_rate_diff_ci(low, high)
+    assert 0.15 < ci[0] < 0.3 < ci[1] < 0.45
+
+
+def test_format_report_flags_a_confidence_interval_that_spans_0():
+    r = evaluate(_confident())
+    r.by_confidence["materiality"] |= {"spearman_diff_ci_low": -0.08, "spearman_diff_ci_high": 0.21}
+    r.by_confidence["direction"] |= {"hit_rate_diff_ci_low": float("nan"), "hit_rate_diff_ci_high": float("nan")}
+    text = format_report(r)
+    assert "  materiality high minus low Spearman: 90% CI -0.08 to +0.21 (no clear difference)" in text
+    assert "  direction high minus low hit rate: 90% CI n/a" in text
+
+
+def test_format_report_shows_n_a_for_a_split_without_an_interval():
+    r = evaluate(_confident())
+    for split in r.by_confidence.values():  # as read back from a report written before the interval
+        for key in [k for k in split if "_diff_ci_" in k]:
+            del split[key]
+    text = format_report(r)
+    assert "  materiality high minus low Spearman: 90% CI n/a" in text
+    assert "  direction high minus low hit rate: 90% CI n/a" in text
 
 
 def test_load_frame_carries_the_confidences(conn):

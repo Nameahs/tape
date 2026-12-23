@@ -149,6 +149,12 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01, "base_rate": "47%"}}}, "direction 'bad'"),
     ({**REPORT, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01, "material_base_rate": [0.5]}}}, "direction 'bad'"),
     ({**REPORT, "by_confidence": [1]}, "'by_confidence' not an object"),
+    ({**REPORT, "by_confidence": {"materiality": {"median": 0.7, "low": {"n": 30}, "high": {"n": 30},
+                                                  "spearman_diff_ci_low": "0.1"}}},
+     "non-numeric 'spearman_diff_ci' bound"),
+    ({**REPORT, "by_confidence": {"direction": {"median": 0.6, "low": {"n": 30}, "high": {"n": 30},
+                                                "hit_rate_diff_ci_high": [0.2]}}},
+     "non-numeric 'hit_rate_diff_ci' bound"),
     ({**REPORT, "by_confidence": {"materiality": {"low": {"n": 3}, "high": {"n": 3}}}}, "split 'materiality'"),
     ({**REPORT, "by_confidence": {"direction": {"median": 0.5, "low": {"n": 30, "hit_rate": 0.5}}}},
      "'high' half"),
@@ -502,8 +508,10 @@ def test_stale_warning_counts_days_once_the_gap_is_long(conn):
 
 BY_CONFIDENCE = {
     "materiality": {"median": 0.72, "low": {"n": 1500, "spearman": 0.08, "gap_ratio": 1.21},
-                    "high": {"n": 1520, "spearman": 0.31, "gap_ratio": None}},
-    "direction": {"median": 0.6, "low": {"n": 400, "hit_rate": 0.51}, "high": {"n": 410, "hit_rate": 0.66}},
+                    "high": {"n": 1520, "spearman": 0.31, "gap_ratio": None},
+                    "spearman_diff_ci_low": 0.12, "spearman_diff_ci_high": 0.34},
+    "direction": {"median": 0.6, "low": {"n": 400, "hit_rate": 0.51}, "high": {"n": 410, "hit_rate": 0.66},
+                  "hit_rate_diff_ci_low": -0.03, "hit_rate_diff_ci_high": 0.21},
 }
 
 
@@ -516,6 +524,19 @@ def test_build_shows_confidence_split(conn):
     assert "0.72+" in rows[1] and "0.31" in rows[1] and rows[1].count("n/a") == 2
     assert "below 0.60" in rows[2] and "51%" in rows[2]
     assert "0.60+" in rows[3] and "66%" in rows[3]
+
+
+def test_build_shows_confidence_intervals_under_the_table(conn):
+    html = build(conn, {**REPORT, "by_confidence": BY_CONFIDENCE}, NOW)
+    assert ("High minus low, 90% CI: rank correlation +0.12 to +0.34; "
+            "moved that way -3% to +21% (no clear difference).") in html
+
+
+def test_build_shows_n_a_for_a_split_without_an_interval(conn):
+    old = {answer: {k: v for k, v in split.items() if "_diff_ci_" not in k}
+           for answer, split in BY_CONFIDENCE.items()}
+    html = build(conn, {**REPORT, "by_confidence": old}, NOW)
+    assert "High minus low, 90% CI: rank correlation n/a; moved that way n/a." in html
 
 
 @pytest.mark.parametrize("by_confidence", [None, {}, {"surprise": {"median": 0.5}}])
