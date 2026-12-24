@@ -670,6 +670,13 @@ def test_bootstrap_lift_diff_ci_is_reproducible_and_matches_on_full_agreement():
     assert low == pytest.approx(0) and high == pytest.approx(0)
 
 
+def test_format_report_prints_the_lift_difference_interval():
+    r = replace(evaluate(_frame(signal=1.0, n=200)), lift_diff_ci_low=0.05, lift_diff_ci_high=0.4)
+    assert f"lift {r.jev_lift_same_budget:.2f}x; Jev minus rule: 90% CI +0.05 to +0.40" in format_report(r)
+    r = replace(r, lift_diff_ci_low=-0.1)
+    assert "Jev minus rule: 90% CI -0.10 to +0.40 (no clear difference)" in format_report(r)
+
+
 def test_bootstrap_lift_diff_ci_is_nan_when_no_lift_is_defined():
     df = _frame(signal=1.0, n=200)
     none = pd.Series(False, index=df.index)
@@ -744,7 +751,7 @@ def test_format_report_says_na_for_undefined_metrics():
     df = _frame(signal=1.0, n=200)
     df["items"] = "8.01"
     text = format_report(evaluate(df))
-    assert "Item-code rule flags 0: lift n/a; Jev top 0: lift n/a" in text
+    assert "Item-code rule flags 0: lift n/a; Jev top 0: lift n/a; Jev minus rule: 90% CI n/a" in text
     assert "nan" not in text
 
 

@@ -95,6 +95,20 @@ def test_build_shows_na_for_nan_in_older_reports(conn, tmp_path):
     assert "Rank correlation" in html and "nanx" not in html
 
 
+def test_build_shows_the_lift_difference_interval(conn):
+    html = build(conn, {**REPORT, "lift_diff_ci_low": 0.05, "lift_diff_ci_high": 0.4}, NOW)
+    assert "lift 2.10x. Jev minus rule, 90% CI: +0.05 to +0.40.</p>" in html
+    html = build(conn, {**REPORT, "lift_diff_ci_low": -0.12, "lift_diff_ci_high": 0.3}, NOW)
+    assert "Jev minus rule, 90% CI: -0.12 to +0.30 (no clear edge either way).</p>" in html
+
+
+@pytest.mark.parametrize("extra", [{}, {"lift_diff_ci_low": None, "lift_diff_ci_high": None},
+                                   {"lift_diff_ci_low": float("nan"), "lift_diff_ci_high": 0.2}])
+def test_build_leaves_out_a_missing_lift_difference_interval(extra, conn):
+    html = build(conn, {**REPORT, **extra}, NOW)
+    assert "Jev minus rule" not in html and "nan" not in html
+
+
 def test_build_without_report_or_data(conn):
     html = build(conn, None, NOW)
     assert "No evaluation yet" in html and "Nothing scored" in html
@@ -139,6 +153,8 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "hit_rate_top10_daily": "41%"}, "'hit_rate_top10_daily' not a number"),
     ({**REPORT, "big_move_base_rate": [0.38]}, "'big_move_base_rate' not a number"),
     ({**REPORT, "top10_days": "20"}, "'top10_days' not a number"),
+    ({**REPORT, "lift_diff_ci_low": "0.1"}, "'lift_diff_ci_low' not a number"),
+    ({**REPORT, "lift_diff_ci_high": [0.4]}, "'lift_diff_ci_high' not a number"),
     ({**REPORT, "by_event": [1]}, "'by_event' not an object"),
     ({**REPORT, "by_event": {"mna": {"n": 9}}}, "event 'mna'"),
     ({**REPORT, "by_event": {"mna": {"n": 9, "mean_abs_ar": 0.02, "spearman": "0.3"}}}, "event 'mna'"),
