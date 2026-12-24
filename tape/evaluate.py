@@ -312,6 +312,11 @@ class Report:
     # Share of every filing on those same days that moved more than BIG_MOVE, picked by Jev or not: what the
     # top-10 hit rate scores against. NaN when there are no such days (and in reports written before it existed).
     big_move_base_rate: float = float("nan")
+    # 90% bootstrap interval for jev_lift_same_budget - rule_lift, the rule flag count and Jev's top-k recomputed in
+    # each resample. Spanning 0 means neither beats the other on this sample. NaN when no resample defines both lifts
+    # (and in reports written before it existed).
+    lift_diff_ci_low: float = float("nan")
+    lift_diff_ci_high: float = float("nan")
     # Cap applied to |abnormal return| before the mean-based metrics, and how many filings it cut down.
     abs_ar_cap: float = float("nan")
     capped: int = 0
@@ -438,6 +443,36 @@ def bootstrap_rate_diff_ci(low: pd.Series, high: pd.Series, resamples: int = 100
     return _percentile_ci(means[0] - means[1], level)
 
 
+def bootstrap_lift_diff_ci(score: pd.Series, move: pd.Series, flag: pd.Series, resamples: int = 1000,
+                           level: float = 0.90, seed: int = 7) -> tuple[float, float]:
+    """Percentile bootstrap interval for Jev's lift at the rule's alert volume minus the rule's own lift.
+
+    Each resample recounts the rule's flags (k) and takes Jev's top k of the resampled rows, as `evaluate` does on
+    the full sample. Resamples where either lift is undefined (no flags, every row flagged, or the unflagged rows
+    never moved) are dropped.
+    """
+    s, m, f = score.to_numpy(dtype=float), move.to_numpy(dtype=float), flag.to_numpy(dtype=bool)
+    n = len(s)
+    rng = np.random.default_rng(seed)
+    idx = _resample(rng, n, resamples)
+    ms, fs = m[idx], f[idx]
+    k = fs.sum(axis=1)
+    order = np.argsort(-s[idx], axis=1, kind="stable")
+    ranked = np.take_along_axis(ms, order, axis=1)
+    top = np.arange(n) < k[:, None]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rule = _lift_rows(ms, fs, k, n)
+        jev = _lift_rows(ranked, top, k, n)
+        return _percentile_ci(jev - rule, level)
+
+
+def _lift_rows(move: np.ndarray, flag: np.ndarray, k: np.ndarray, n: int) -> np.ndarray:
+    """`_lift` for each row: mean move of the k flagged over mean move of the rest, NaN where undefined."""
+    flagged = (move * flag).sum(axis=1) / k
+    rest = (move * ~flag).sum(axis=1) / (n - k)
+    return np.where((k > 0) & (k < n) & (rest > 0), flagged / rest, np.nan)
+
+
 def _lift(flag: pd.Series, move: pd.Series) -> float:
     if flag.all() or not flag.any():
         return float("nan")
@@ -500,6 +535,7 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
     jev_flag.loc[order[:k]] = True
 
     ci_low, ci_high = bootstrap_gap_ci(score, move, seed=seed)
+    lift_low, lift_high = bootstrap_lift_diff_ci(score, move, flag, seed=seed)
 
     by_event = {
         ev: {
@@ -534,6 +570,8 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
         cost_unknown=int(df["cost_usd"].isna().sum()),
         top10_days=top10_days,
         big_move_base_rate=movers / day_filings if day_filings else float("nan"),
+        lift_diff_ci_low=lift_low,
+        lift_diff_ci_high=lift_high,
         abs_ar_cap=cap,
         capped=capped,
         by_direction=by_direction,

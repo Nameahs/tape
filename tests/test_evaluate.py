@@ -18,6 +18,7 @@ from tape.evaluate import (
     PricesUnavailable,
     _row_spearman,
     bootstrap_gap_ci,
+    bootstrap_lift_diff_ci,
     bootstrap_rate_diff_ci,
     bootstrap_spearman_diff_ci,
     compute_outcomes,
@@ -640,6 +641,43 @@ def test_bootstrap_ci_is_deterministic_and_handles_zero_moves():
     assert bootstrap_gap_ci(df["materiality"], df["abs_ar"]) == bootstrap_gap_ci(df["materiality"], df["abs_ar"])
     lo, hi = bootstrap_gap_ci(df["materiality"], pd.Series(0.0, index=df.index))
     assert np.isnan(lo) and np.isnan(hi)
+
+
+def test_bootstrap_lift_diff_ci_favors_jev_when_the_rule_is_random():
+    # Rule flags are random in _frame and the score carries the signal, so Jev's lift at the same volume is
+    # clearly above the rule's.
+    r = evaluate(_frame(signal=2.0))
+    assert r.lift_diff_ci_low > 0
+    assert r.lift_diff_ci_low < r.jev_lift_same_budget - r.rule_lift < r.lift_diff_ci_high
+
+
+def test_bootstrap_lift_diff_ci_spans_0_without_signal():
+    # Neither the score nor the rule says anything about the move. (Seed 1 happens to be one of the samples a 90%
+    # interval misses, so this uses another.)
+    r = evaluate(_frame(signal=0.0, seed=4))
+    assert r.lift_diff_ci_low < 0 < r.lift_diff_ci_high
+
+
+def test_bootstrap_lift_diff_ci_is_reproducible_and_matches_on_full_agreement():
+    df = _frame(signal=1.0, n=200)
+    flag = rule_flag(df["items"])
+    ci = bootstrap_lift_diff_ci(df["materiality"], df["abs_ar"], flag)
+    assert ci == bootstrap_lift_diff_ci(df["materiality"], df["abs_ar"], flag)
+    # When the rule flags exactly the highest scores, Jev's top k is the rule's flags in every resample.
+    score = df["materiality"]
+    same = score >= score.quantile(0.7)
+    low, high = bootstrap_lift_diff_ci(score, df["abs_ar"], same)
+    assert low == pytest.approx(0) and high == pytest.approx(0)
+
+
+def test_bootstrap_lift_diff_ci_is_nan_when_no_lift_is_defined():
+    df = _frame(signal=1.0, n=200)
+    none = pd.Series(False, index=df.index)
+    assert all(np.isnan(bootstrap_lift_diff_ci(df["materiality"], df["abs_ar"], none)))
+    flat = pd.Series(0.0, index=df.index)
+    assert all(np.isnan(bootstrap_lift_diff_ci(df["materiality"], flat, rule_flag(df["items"]))))
+    r = evaluate(df.assign(items="8.01"))
+    assert _strict_loads(r.to_json())["lift_diff_ci_low"] is None
 
 
 def test_evaluate_does_not_depend_on_row_order_when_scores_tie():
