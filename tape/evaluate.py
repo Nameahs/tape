@@ -317,6 +317,10 @@ class Report:
     # (and in reports written before it existed).
     lift_diff_ci_low: float = float("nan")
     lift_diff_ci_high: float = float("nan")
+    # 90% bootstrap interval for spearman. NaN when no resample has both sides varying (and in reports written
+    # before it existed).
+    spearman_ci_low: float = float("nan")
+    spearman_ci_high: float = float("nan")
     # Cap applied to |abnormal return| before the mean-based metrics, and how many filings it cut down.
     abs_ar_cap: float = float("nan")
     capped: int = 0
@@ -410,6 +414,18 @@ def _row_spearman(x: np.ndarray, y: np.ndarray) -> np.ndarray:
     den = np.sqrt((rx * rx).sum(axis=1) * (ry * ry).sum(axis=1))
     with np.errstate(divide="ignore", invalid="ignore"):
         return np.where(den > 0, num / den, np.nan)
+
+
+def bootstrap_spearman_ci(score: pd.Series, move: pd.Series, resamples: int = 1000, level: float = 0.90,
+                          seed: int = 7) -> tuple[float, float]:
+    """Percentile bootstrap interval for the overall Spearman of `score` against `move`.
+
+    Rows are resampled with replacement, like `bootstrap_gap_ci`; resamples where either side came out constant
+    have no rank correlation and are dropped.
+    """
+    s, m = score.to_numpy(dtype=float), move.to_numpy(dtype=float)
+    idx = _resample(np.random.default_rng(seed), len(s), resamples)
+    return _percentile_ci(_row_spearman(s[idx], m[idx]), level)
 
 
 def _resample(rng: np.random.Generator, n: int, resamples: int) -> np.ndarray:
@@ -536,6 +552,7 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
 
     ci_low, ci_high = bootstrap_gap_ci(score, move, seed=seed)
     lift_low, lift_high = bootstrap_lift_diff_ci(score, move, flag, seed=seed)
+    rho_low, rho_high = bootstrap_spearman_ci(score, raw_move, seed=seed)
 
     by_event = {
         ev: {
@@ -572,6 +589,8 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
         big_move_base_rate=movers / day_filings if day_filings else float("nan"),
         lift_diff_ci_low=lift_low,
         lift_diff_ci_high=lift_high,
+        spearman_ci_low=rho_low,
+        spearman_ci_high=rho_high,
         abs_ar_cap=cap,
         capped=capped,
         by_direction=by_direction,
@@ -691,7 +710,8 @@ def format_report(r: Report) -> str:
         "",
         f"Top 10% vs bottom 50%:  {r.top10_mean:.2%} vs {r.bottom50_mean:.2%}  = {fmt_metric(r.gap_ratio, '.2f', 'x')}"
         f"  ({_ci_text(r)}; random {fmt_metric(r.random_gap_ratio, '.2f', 'x')})",
-        f"Spearman score vs move: {fmt_metric(r.spearman, '.3f')}  (random {fmt_metric(r.random_spearman, '.3f')})",
+        f"Spearman score vs move: {fmt_metric(r.spearman, '.3f')}"
+        f"  ({_spearman_ci_text(r)}; random {fmt_metric(r.random_spearman, '.3f')})",
         f"Top-{DAILY_PICKS} daily picks moving > {BIG_MOVE:.0%}: {fmt_metric(r.hit_rate_top10_daily, '.0%')}"
         f"{_vs_all_text(r.big_move_base_rate)}  ({r.top10_days} days with more than {DAILY_PICKS} filings)",
         f"Item-code rule flags {r.rule_flagged}: lift {fmt_metric(r.rule_lift, '.2f', 'x')}; "
@@ -804,6 +824,13 @@ def _ci_text(r: Report) -> str:
     if not (math.isfinite(r.gap_ci_low) and math.isfinite(r.gap_ci_high)):
         return "90% CI n/a"
     return f"90% CI {r.gap_ci_low:.2f}-{r.gap_ci_high:.2f}x"
+
+
+def _spearman_ci_text(r: Report) -> str:
+    # "to" rather than a dash: either bound can be negative.
+    if not (math.isfinite(r.spearman_ci_low) and math.isfinite(r.spearman_ci_high)):
+        return "90% CI n/a"
+    return f"90% CI {r.spearman_ci_low:.2f} to {r.spearman_ci_high:.2f}"
 
 
 def _cost_text(r: Report) -> str:

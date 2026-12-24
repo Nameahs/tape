@@ -20,6 +20,7 @@ from tape.evaluate import (
     bootstrap_gap_ci,
     bootstrap_lift_diff_ci,
     bootstrap_rate_diff_ci,
+    bootstrap_spearman_ci,
     bootstrap_spearman_diff_ci,
     compute_outcomes,
     evaluate,
@@ -641,6 +642,43 @@ def test_bootstrap_ci_is_deterministic_and_handles_zero_moves():
     assert bootstrap_gap_ci(df["materiality"], df["abs_ar"]) == bootstrap_gap_ci(df["materiality"], df["abs_ar"])
     lo, hi = bootstrap_gap_ci(df["materiality"], pd.Series(0.0, index=df.index))
     assert np.isnan(lo) and np.isnan(hi)
+
+
+def test_bootstrap_spearman_ci_brackets_the_spearman():
+    r = evaluate(_frame(signal=1.0, n=400))
+    assert r.spearman_ci_low < r.spearman < r.spearman_ci_high
+    assert r.spearman_ci_low > 0  # a real signal on 400 rows stays clear of 0
+
+
+def test_bootstrap_spearman_ci_spans_0_without_signal():
+    r = evaluate(_frame(signal=0.0, n=400))
+    assert r.spearman_ci_low < 0 < r.spearman_ci_high
+
+
+def test_bootstrap_spearman_ci_narrows_with_more_data_and_is_reproducible():
+    small, large = _frame(signal=1.0, n=100), _frame(signal=1.0, n=2000)
+    lo_s, hi_s = bootstrap_spearman_ci(small["materiality"], small["abs_ar"])
+    lo_l, hi_l = bootstrap_spearman_ci(large["materiality"], large["abs_ar"])
+    assert hi_l - lo_l < hi_s - lo_s
+    assert (lo_s, hi_s) == bootstrap_spearman_ci(small["materiality"], small["abs_ar"])
+
+
+def test_bootstrap_spearman_ci_is_nan_when_a_side_is_constant():
+    df = _frame(signal=1.0, n=200)
+    flat = pd.Series(0.0, index=df.index)
+    assert all(np.isnan(bootstrap_spearman_ci(df["materiality"], flat)))
+    assert all(np.isnan(bootstrap_spearman_ci(pd.Series(3.0, index=df.index), df["abs_ar"])))
+    r = evaluate(df.assign(materiality=3.0))
+    assert _strict_loads(r.to_json())["spearman_ci_low"] is None
+
+
+def test_format_report_prints_the_spearman_interval():
+    r = replace(evaluate(_frame(signal=1.0, n=200)), spearman=0.142, spearman_ci_low=0.05, spearman_ci_high=0.23)
+    assert "Spearman score vs move: 0.142  (90% CI 0.05 to 0.23; random " in format_report(r)
+    r = replace(r, spearman_ci_low=-0.04)
+    assert "(90% CI -0.04 to 0.23; random " in format_report(r)
+    r = replace(r, spearman_ci_low=float("nan"))
+    assert "Spearman score vs move: 0.142  (90% CI n/a; random " in format_report(r)
 
 
 def test_bootstrap_lift_diff_ci_favors_jev_when_the_rule_is_random():
