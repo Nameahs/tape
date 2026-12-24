@@ -774,10 +774,35 @@ def test_top10_hit_rate_is_na_when_no_day_has_more_than_10_filings():
     df["event_day"] = [f"2026-09-{1 + i % 25:02d}" for i in range(200)]  # 8 filings a day
     r = evaluate(df)
     assert r.top10_days == 0 and np.isnan(r.hit_rate_top10_daily)
+    assert np.isnan(r.big_move_base_rate)
     text = format_report(r)
     assert "Top-10 daily picks moving > 3%: n/a  (0 days with more than 10 filings)" in text
     assert "nan" not in text
     assert _strict_loads(r.to_json())["hit_rate_top10_daily"] is None
+    assert _strict_loads(r.to_json())["big_move_base_rate"] is None
+
+
+def test_big_move_base_rate_is_every_filing_on_the_top10_days():
+    df = _frame(signal=1.0, n=400)
+    r = evaluate(df)
+    assert r.big_move_base_rate == pytest.approx(float((df["abs_ar"] > 0.03).mean()))
+    assert f" vs {r.big_move_base_rate:.0%} of all filings those days  (20 days" in format_report(r)
+
+
+def test_big_move_base_rate_ignores_days_too_small_to_choose_from():
+    df = _frame(signal=1.0, n=400)
+    base = evaluate(df).big_move_base_rate
+    thin = df.iloc[:30].copy()
+    thin["accession_no"] = [f"t{i}" for i in range(30)]
+    thin["event_day"] = [f"2026-10-{1 + i // 10:02d}" for i in range(30)]
+    thin["abs_ar"] = 0.5
+    assert evaluate(pd.concat([df, thin], ignore_index=True)).big_move_base_rate == pytest.approx(base)
+
+
+def test_big_move_base_rate_can_match_a_useless_ranking():
+    # No signal: the picks are a random draw from each day, so the hit rate should sit near the base rate.
+    r = evaluate(_frame(signal=0.0, n=4000))
+    assert r.hit_rate_top10_daily == pytest.approx(r.big_move_base_rate, abs=0.08)
 def test_format_report_says_na_when_no_score_has_a_latency():
     df = _frame(signal=1.0, n=200)
     df["latency_ms"] = None
