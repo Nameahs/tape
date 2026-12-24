@@ -72,6 +72,20 @@ def test_build_shows_gap_interval(conn):
     assert "90% CI" not in html
 
 
+def test_build_shows_spearman_interval(conn):
+    html = build(conn, {**REPORT, "spearman_ci_low": 0.05, "spearman_ci_high": 0.23}, NOW)
+    assert '<span class="muted">90% CI 0.05 to 0.23, random ' in html
+    html = build(conn, {**REPORT, "spearman_ci_low": -0.04, "spearman_ci_high": 0.2}, NOW)
+    assert "90% CI -0.04 to 0.20, random " in html
+
+
+@pytest.mark.parametrize("extra", [{"spearman_ci_low": None, "spearman_ci_high": None},
+                                   {"spearman_ci_low": float("nan"), "spearman_ci_high": 0.2}])
+def test_build_leaves_out_an_undefined_spearman_interval(extra, conn):
+    html = build(conn, {**REPORT, **extra}, NOW)
+    assert "90% CI" not in html and "nan" not in html
+
+
 UNDEFINED = {"rule_flagged": 0, "rule_lift": None, "jev_lift_same_budget": None, "spearman": None,
              "random_spearman": None, "gap_ci_low": None, "gap_ci_high": None}
 
@@ -155,6 +169,8 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "top10_days": "20"}, "'top10_days' not a number"),
     ({**REPORT, "lift_diff_ci_low": "0.1"}, "'lift_diff_ci_low' not a number"),
     ({**REPORT, "lift_diff_ci_high": [0.4]}, "'lift_diff_ci_high' not a number"),
+    ({**REPORT, "spearman_ci_low": "0.05"}, "'spearman_ci_low' not a number"),
+    ({**REPORT, "spearman_ci_high": True}, "'spearman_ci_high' not a number"),
     ({**REPORT, "by_event": [1]}, "'by_event' not an object"),
     ({**REPORT, "by_event": {"mna": {"n": 9}}}, "event 'mna'"),
     ({**REPORT, "by_event": {"mna": {"n": 9, "mean_abs_ar": 0.02, "spearman": "0.3"}}}, "event 'mna'"),

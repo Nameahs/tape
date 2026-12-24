@@ -410,8 +410,11 @@ def build(conn: sqlite3.Connection, report: dict | None, now: datetime | None = 
         if "n/a" not in ci:
             gap_note = f"90% CI {ci[0]}-{ci[1]}x, {gap_note}"
         tiles.append(_tile("Top 10% / bottom 50%", fmt_metric(report.get("gap_ratio"), ".2f", "x"), gap_note))
-        tiles.append(_tile("Rank correlation", fmt_metric(report.get("spearman"), ".2f"),
-                           f"random {fmt_metric(report.get('random_spearman'), '.2f')}"))
+        rho_note = f"random {fmt_metric(report.get('random_spearman'), '.2f')}"
+        rho_ci = fmt_metric(report.get("spearman_ci_low"), ".2f"), fmt_metric(report.get("spearman_ci_high"), ".2f")
+        if "n/a" not in rho_ci:  # absent in reports written before the interval existed
+            rho_note = f"90% CI {rho_ci[0]} to {rho_ci[1]}, {rho_note}"
+        tiles.append(_tile("Rank correlation", fmt_metric(report.get("spearman"), ".2f"), rho_note))
         tiles.append(_tile("Top-10 daily picks > 3%", fmt_metric(report.get("hit_rate_top10_daily"), ".0%"),
                            _top10_note(report)))
         by_score = report["by_score"]
@@ -498,7 +501,8 @@ def _report_problem(report: dict) -> str | None:
         if not _is_number(report.get(key)):
             return f"{key!r} missing or not a number"
     # Optional: absent in older reports.
-    for key in ("hit_rate_top10_daily", "big_move_base_rate", "top10_days", "lift_diff_ci_low", "lift_diff_ci_high"):
+    for key in ("hit_rate_top10_daily", "big_move_base_rate", "top10_days", "lift_diff_ci_low", "lift_diff_ci_high",
+                "spearman_ci_low", "spearman_ci_high"):
         if not (report.get(key) is None or _is_number(report[key])):
             return f"{key!r} not a number"
     by_score = report.get("by_score")
