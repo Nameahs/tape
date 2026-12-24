@@ -324,6 +324,16 @@ def _confidence_problem(by_confidence: object) -> str | None:
     return None
 
 
+def _top10_note(report: dict) -> str:
+    """What the top-10 hit rate is up against: the share of every filing on the same days that moved over 3%
+    (n/a in reports written before it was recorded), and how many days it pools."""
+    note = f"{fmt_metric(report.get('big_move_base_rate'), '.0%')} of all filings those days"
+    days = report.get("top10_days")  # absent in the oldest reports
+    if _is_number(days):
+        note += f", {days:,} day{'' if days == 1 else 's'}"
+    return note
+
+
 def _coverage_note(report: dict) -> str:
     """How many scored filings the evaluation left out for lack of prices; empty in older reports."""
     parts = []
@@ -391,6 +401,8 @@ def build(conn: sqlite3.Connection, report: dict | None, now: datetime | None = 
         tiles.append(_tile("Top 10% / bottom 50%", fmt_metric(report.get("gap_ratio"), ".2f", "x"), gap_note))
         tiles.append(_tile("Rank correlation", fmt_metric(report.get("spearman"), ".2f"),
                            f"random {fmt_metric(report.get('random_spearman'), '.2f')}"))
+        tiles.append(_tile("Top-10 daily picks > 3%", fmt_metric(report.get("hit_rate_top10_daily"), ".0%"),
+                           _top10_note(report)))
         by_score = report["by_score"]
         # Same buckets and order as the chart; build() can be handed a report that never went through
         # _read_report, so the label is escaped like every other string from the report.
@@ -473,6 +485,9 @@ def _report_problem(report: dict) -> str | None:
     for key in ("n", "rule_flagged"):
         if not _is_number(report.get(key)):
             return f"{key!r} missing or not a number"
+    for key in ("hit_rate_top10_daily", "big_move_base_rate", "top10_days"):  # optional: absent in older reports
+        if not (report.get(key) is None or _is_number(report[key])):
+            return f"{key!r} not a number"
     by_score = report.get("by_score")
     if not isinstance(by_score, dict):
         return "'by_score' missing or not an object"
