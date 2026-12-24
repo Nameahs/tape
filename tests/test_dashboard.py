@@ -136,6 +136,9 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "by_score": {**_BUCKETS, "0": {"n": 2, "mean_abs_ar": 0.01}}}, "score bucket '0' is not one of"),
     ({**REPORT, "by_score": {"3.0": {"n": 2, "mean_abs_ar": 0.01}}}, "score bucket '3.0' is not one of"),
     ({**REPORT, "by_score": {"<b>4</b>": {"n": 2, "mean_abs_ar": 0.01}}}, "score bucket '<b>4</b>' is not one of"),
+    ({**REPORT, "hit_rate_top10_daily": "41%"}, "'hit_rate_top10_daily' not a number"),
+    ({**REPORT, "big_move_base_rate": [0.38]}, "'big_move_base_rate' not a number"),
+    ({**REPORT, "top10_days": "20"}, "'top10_days' not a number"),
     ({**REPORT, "by_event": [1]}, "'by_event' not an object"),
     ({**REPORT, "by_event": {"mna": {"n": 9}}}, "event 'mna'"),
     ({**REPORT, "by_event": {"mna": {"n": 9, "mean_abs_ar": 0.02, "spearman": "0.3"}}}, "event 'mna'"),
@@ -413,6 +416,26 @@ def test_build_shows_base_rates_beside_the_hit_rates(conn):
     good_row = html[html.index("<td>good</td>"):].split("</tr>")[0]  # a report from before the base rates
     cells = good_row.split('<td class="num">')[1:]
     assert [c.removesuffix("</td>") for c in cells[2:]] == ["58%", "n/a", "n/a", "n/a"]
+
+
+def test_build_shows_top10_hit_rate_against_its_base_rate(conn):
+    html = build(conn, {**REPORT, "hit_rate_top10_daily": 0.41, "big_move_base_rate": 0.38, "top10_days": 20}, NOW)
+    tile = html[html.index("Top-10 daily picks &gt; 3%"):].split("</div>")[0]
+    assert "<b>41%</b>" in tile
+    assert tile.endswith('<span class="muted">38% of all filings those days, 20 days</span>')
+
+
+@pytest.mark.parametrize(("extra", "value", "note"), [
+    ({"hit_rate_top10_daily": 0.41, "top10_days": 1}, "41%", "n/a of all filings those days, 1 day"),
+    ({"hit_rate_top10_daily": None, "big_move_base_rate": None, "top10_days": 0}, "n/a",
+     "n/a of all filings those days, 0 days"),
+    ({}, "n/a", "n/a of all filings those days"),
+])
+def test_build_top10_tile_says_na_for_what_a_report_lacks(extra, value, note, conn):
+    html = build(conn, {**REPORT, **extra}, NOW)
+    tile = html[html.index("Top-10 daily picks &gt; 3%"):].split("</div>")[0]
+    assert f"<b>{value}</b>" in tile
+    assert tile.endswith(f'<span class="muted">{note}</span>')
 
 
 @pytest.mark.parametrize("by_direction", [None, {}])

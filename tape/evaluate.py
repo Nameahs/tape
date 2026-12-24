@@ -309,6 +309,9 @@ class Report:
     cost_unknown: int = 0
     # Event days with more than DAILY_PICKS filings, the only ones hit_rate_top10_daily is computed over.
     top10_days: int = 0
+    # Share of every filing on those same days that moved more than BIG_MOVE, picked by Jev or not: what the
+    # top-10 hit rate scores against. NaN when there are no such days (and in reports written before it existed).
+    big_move_base_rate: float = float("nan")
     # Cap applied to |abnormal return| before the mean-based metrics, and how many filings it cut down.
     abs_ar_cap: float = float("nan")
     capped: int = 0
@@ -470,7 +473,9 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
     # Only days with more filings than picks: on a thinner day the "top 10" is every filing, so Jev chose
     # nothing and the day would just pull the rate toward the base rate. Picks are pooled across days,
     # so a day with one filing can't weigh as much as a busy one.
-    hits = picks = top10_days = 0
+    # The base rate pools every filing on the same days: busy 8-K days skew small-cap and volatile, so a large
+    # share of them clears BIG_MOVE whatever Jev scored them.
+    hits = picks = top10_days = movers = day_filings = 0
     for _, g in df.groupby("event_day"):
         if len(g) <= DAILY_PICKS:
             continue
@@ -478,6 +483,8 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
         hits += int((top["abs_ar"] > BIG_MOVE).sum())
         picks += len(top)
         top10_days += 1
+        movers += int((g["abs_ar"] > BIG_MOVE).sum())
+        day_filings += len(g)
 
     rng = np.random.default_rng(seed)
     rand_gaps, rand_rhos = [], []
@@ -526,6 +533,7 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
         median_latency_ms=float(df["latency_ms"].median()),
         cost_unknown=int(df["cost_usd"].isna().sum()),
         top10_days=top10_days,
+        big_move_base_rate=movers / day_filings if day_filings else float("nan"),
         abs_ar_cap=cap,
         capped=capped,
         by_direction=by_direction,
@@ -647,7 +655,7 @@ def format_report(r: Report) -> str:
         f"  ({_ci_text(r)}; random {fmt_metric(r.random_gap_ratio, '.2f', 'x')})",
         f"Spearman score vs move: {fmt_metric(r.spearman, '.3f')}  (random {fmt_metric(r.random_spearman, '.3f')})",
         f"Top-{DAILY_PICKS} daily picks moving > {BIG_MOVE:.0%}: {fmt_metric(r.hit_rate_top10_daily, '.0%')}"
-        f"  ({r.top10_days} days with more than {DAILY_PICKS} filings)",
+        f"{_vs_all_text(r.big_move_base_rate)}  ({r.top10_days} days with more than {DAILY_PICKS} filings)",
         f"Item-code rule flags {r.rule_flagged}: lift {fmt_metric(r.rule_lift, '.2f', 'x')}; "
         f"Jev top {r.rule_flagged}: lift {fmt_metric(r.jev_lift_same_budget, '.2f', 'x')}",
         f"Jev cost per filing: {_cost_text(r)}, median latency {fmt_metric(r.median_latency_ms, '.0f', ' ms')}",
@@ -688,6 +696,13 @@ def _by_direction_lines(by_direction: dict[str, dict[str, float]]) -> list[str]:
                              f"{_base_text(v.get('material_base_rate'), f'all scored {MATERIAL_SCORE:g}+')})")
         lines.append(f"  {label}: {v['mean_ar']:+.2%} mean move{hit_text}  (n={v['n']})")
     return lines
+
+
+def _vs_all_text(rate: float) -> str:
+    """" vs 38% of all filings those days" after the top-10 hit rate, or nothing when there is no base rate."""
+    if not math.isfinite(rate):
+        return ""
+    return f" vs {rate:.0%} of all filings those days"
 
 
 def _base_text(rate: float | None, over: str) -> str:
