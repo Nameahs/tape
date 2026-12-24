@@ -324,6 +324,17 @@ def _confidence_problem(by_confidence: object) -> str | None:
     return None
 
 
+def _lift_diff_note(report: dict) -> str:
+    """" Jev minus rule, 90% CI: +0.05 to +0.40." after the lifts, marked when it spans 0 so it reads as no clear edge
+    either way; nothing when the interval is missing (older reports) or undefined."""
+    low, high = report.get("lift_diff_ci_low"), report.get("lift_diff_ci_high")
+    if not (isinstance(low, (int, float)) and isinstance(high, (int, float)) and _is_number(low)
+            and _is_number(high) and math.isfinite(low) and math.isfinite(high)):
+        return ""
+    text = f" Jev minus rule, 90% CI: {low:+.2f} to {high:+.2f}"
+    return text + (" (no clear edge either way)." if low <= 0 <= high else ".")
+
+
 def _top10_note(report: dict) -> str:
     """What the top-10 hit rate is up against: the share of every filing on the same days that moved over 3%
     (n/a in reports written before it was recorded), and how many days it pools."""
@@ -424,7 +435,8 @@ def build(conn: sqlite3.Connection, report: dict | None, now: datetime | None = 
             + _by_confidence_table(report.get("by_confidence"))
             + f'<p class="muted">Item-code rule ({report["rule_flagged"]:,} flags): '
             f'lift {fmt_metric(report.get("rule_lift"), ".2f", "x")}. '
-            f'Jev at the same alert volume: lift {fmt_metric(report.get("jev_lift_same_budget"), ".2f", "x")}.</p>'
+            f'Jev at the same alert volume: lift {fmt_metric(report.get("jev_lift_same_budget"), ".2f", "x")}.'
+            f'{_lift_diff_note(report)}</p>'
         )
 
     recent = _recent(conn, since)
@@ -485,7 +497,8 @@ def _report_problem(report: dict) -> str | None:
     for key in ("n", "rule_flagged"):
         if not _is_number(report.get(key)):
             return f"{key!r} missing or not a number"
-    for key in ("hit_rate_top10_daily", "big_move_base_rate", "top10_days"):  # optional: absent in older reports
+    # Optional: absent in older reports.
+    for key in ("hit_rate_top10_daily", "big_move_base_rate", "top10_days", "lift_diff_ci_low", "lift_diff_ci_high"):
         if not (report.get(key) is None or _is_number(report[key])):
             return f"{key!r} not a number"
     by_score = report.get("by_score")
