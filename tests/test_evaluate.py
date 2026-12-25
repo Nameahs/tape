@@ -1,4 +1,5 @@
 import json
+import tracemalloc
 import warnings
 from dataclasses import replace
 from datetime import date, datetime, time
@@ -1270,3 +1271,36 @@ def test_load_frame_carries_the_confidences(conn):
     conn.execute("INSERT INTO outcomes VALUES (?, '2026-10-07', -0.05, 0.01, -0.06, 0.06)", (f.accession_no,))
     row = load_frame(conn).iloc[0]
     assert row["materiality_confidence"] == 0.7 and pd.isna(row["direction_confidence"])
+
+
+@pytest.mark.parametrize("ci", [bootstrap_gap_ci, bootstrap_spearman_ci])
+@pytest.mark.parametrize("chunk", [1, 37, 100])
+def test_chunked_bootstrap_draws_match_one_batch(monkeypatch, ci, chunk):
+    # Drawing the resamples a chunk at a time must give the very draws one big batch would, so reports written
+    # before chunking don't shift. 37 doesn't divide 1000, so the last chunk is a short one.
+    df = _frame(signal=1.0, n=300)
+    monkeypatch.setattr("tape.evaluate.BOOTSTRAP_CHUNK", 1000)
+    whole = ci(df["materiality"], df["abs_ar"])
+    monkeypatch.setattr("tape.evaluate.BOOTSTRAP_CHUNK", chunk)
+    assert ci(df["materiality"], df["abs_ar"]) == whole
+
+
+def _peak_bytes(fn, *args) -> int:
+    tracemalloc.start()
+    try:
+        fn(*args)
+        return tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+@pytest.mark.parametrize("ci", [bootstrap_gap_ci, bootstrap_spearman_ci])
+def test_bootstrap_memory_scales_with_the_chunk_not_the_resamples(monkeypatch, ci):
+    # Peak memory is a few chunk x n arrays, so drawing 100 resamples at a time instead of all 1000 should cut it
+    # about tenfold (one batch of 1000 on 4,000 filings peaks at hundreds of MB).
+    df = _frame(signal=1.0, n=4000)
+    args = (df["materiality"], df["abs_ar"])
+    monkeypatch.setattr("tape.evaluate.BOOTSTRAP_CHUNK", 1000)
+    whole = _peak_bytes(ci, *args)
+    monkeypatch.setattr("tape.evaluate.BOOTSTRAP_CHUNK", 100)
+    assert _peak_bytes(ci, *args) * 5 < whole

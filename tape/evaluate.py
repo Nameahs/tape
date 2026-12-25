@@ -59,6 +59,10 @@ MATERIAL_SCORE = 3.0
 # Fewest filings each side of a confidence split needs. Scores from before confidence was stored have none, so the
 # split is left out until enough newer ones have outcomes; below this a half's Spearman or hit rate is mostly noise.
 MIN_CONFIDENCE_HALF = MIN_OUTCOMES
+# Most bootstrap resamples drawn at once. Each draw is a row of a resamples x n index matrix, and the statistics
+# build several more arrays of that shape, so drawing all 1000 together would need gigabytes once the store holds a
+# year of outcomes. Chunks come from the same generator in order, so the draws (and the intervals) don't change.
+BOOTSTRAP_CHUNK = 100
 
 
 # Scored filings with a ticker and no outcome, accepted at or after an instant. Unpriceable filings
@@ -386,15 +390,16 @@ def bootstrap_gap_ci(score: pd.Series, move: pd.Series, resamples: int = 1000, l
     s, m = score.to_numpy(dtype=float), move.to_numpy(dtype=float)
     n = len(s)
     top_n, bottom_start = max(1, n // 10), n // 2
-    rng = np.random.default_rng(seed)
-    idx = rng.integers(0, n, size=(resamples, n))
-    order = np.argsort(-s[idx], axis=1, kind="stable")
-    ranked = np.take_along_axis(m[idx], order, axis=1)
-    top = ranked[:, :top_n].mean(axis=1)
-    bottom = ranked[:, bottom_start:].mean(axis=1)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        gaps = np.where(bottom > 0, top / bottom, np.nan)
-    return _percentile_ci(gaps, level)
+
+    def gaps(idx: np.ndarray) -> np.ndarray:
+        order = np.argsort(-s[idx], axis=1, kind="stable")
+        ranked = np.take_along_axis(m[idx], order, axis=1)
+        top = ranked[:, :top_n].mean(axis=1)
+        bottom = ranked[:, bottom_start:].mean(axis=1)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.where(bottom > 0, top / bottom, np.nan)
+
+    return _percentile_ci(_per_resample(np.random.default_rng(seed), n, resamples, gaps), level)
 
 
 def _percentile_ci(values: np.ndarray, level: float) -> tuple[float, float]:
@@ -428,12 +433,24 @@ def bootstrap_spearman_ci(score: pd.Series, move: pd.Series, resamples: int = 10
     have no rank correlation and are dropped.
     """
     s, m = score.to_numpy(dtype=float), move.to_numpy(dtype=float)
-    idx = _resample(np.random.default_rng(seed), len(s), resamples)
-    return _percentile_ci(_row_spearman(s[idx], m[idx]), level)
+    rhos = _per_resample(np.random.default_rng(seed), len(s), resamples, lambda idx: _row_spearman(s[idx], m[idx]))
+    return _percentile_ci(rhos, level)
 
 
 def _resample(rng: np.random.Generator, n: int, resamples: int) -> np.ndarray:
     return rng.integers(0, n, size=(resamples, n))
+
+
+def _per_resample(rng: np.random.Generator, n: int, resamples: int, stat) -> np.ndarray:
+    """`stat` of each of `resamples` bootstrap index rows over `n` rows, drawn BOOTSTRAP_CHUNK rows at a time.
+
+    `stat` takes a (rows, n) index matrix and returns one value per row. The chunks are drawn from `rng` in order,
+    which yields exactly the rows one (resamples, n) draw would, so peak memory is BOOTSTRAP_CHUNK x n without
+    shifting any interval for a given seed.
+    """
+    parts = [stat(_resample(rng, n, min(BOOTSTRAP_CHUNK, resamples - start)))
+             for start in range(0, resamples, BOOTSTRAP_CHUNK)]
+    return np.concatenate(parts) if parts else np.empty(0)
 
 
 def bootstrap_spearman_diff_ci(low: tuple[pd.Series, pd.Series], high: tuple[pd.Series, pd.Series],
