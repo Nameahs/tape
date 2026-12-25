@@ -1304,3 +1304,28 @@ def test_bootstrap_memory_scales_with_the_chunk_not_the_resamples(monkeypatch, c
     whole = _peak_bytes(ci, *args)
     monkeypatch.setattr("tape.evaluate.BOOTSTRAP_CHUNK", 100)
     assert _peak_bytes(ci, *args) * 5 < whole
+
+
+@pytest.mark.parametrize("chunk", [1, 37, 100])
+def test_chunked_draws_leave_every_interval_in_the_report_unchanged(monkeypatch, chunk):
+    # Covers the two-sample bootstraps too: the confidence splits draw the high half's resamples and then the low
+    # half's from one generator, so chunking must keep that order across both halves.
+    df = _frame(signal=1.0, n=300)
+    rng = np.random.default_rng(3)
+    df["materiality_confidence"] = rng.uniform(0, 1, len(df))
+    df["direction_confidence"] = rng.uniform(0, 1, len(df))
+    monkeypatch.setattr("tape.evaluate.BOOTSTRAP_CHUNK", 1000)
+    whole = evaluate(df).to_json()
+    monkeypatch.setattr("tape.evaluate.BOOTSTRAP_CHUNK", chunk)
+    chunked = evaluate(df)
+    assert chunked.to_json() == whole
+    assert {"materiality", "direction"} <= set(chunked.by_confidence)
+
+
+def test_lift_diff_bootstrap_memory_scales_with_the_chunk(monkeypatch):
+    df = _frame(signal=1.0, n=4000)
+    args = (df["materiality"], df["abs_ar"], rule_flag(df["items"]))
+    monkeypatch.setattr("tape.evaluate.BOOTSTRAP_CHUNK", 1000)
+    whole = _peak_bytes(bootstrap_lift_diff_ci, *args)
+    monkeypatch.setattr("tape.evaluate.BOOTSTRAP_CHUNK", 100)
+    assert _peak_bytes(bootstrap_lift_diff_ci, *args) * 5 < whole

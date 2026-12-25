@@ -464,8 +464,8 @@ def bootstrap_spearman_diff_ci(low: tuple[pd.Series, pd.Series], high: tuple[pd.
     draws = []
     for x, y in (high, low):
         xs, ys = x.to_numpy(dtype=float), y.to_numpy(dtype=float)
-        idx = _resample(rng, len(xs), resamples)
-        draws.append(_row_spearman(xs[idx], ys[idx]))
+        draws.append(_per_resample(rng, len(xs), resamples,
+                                   lambda idx, xs=xs, ys=ys: _row_spearman(xs[idx], ys[idx])))
     return _percentile_ci(draws[0] - draws[1], level)
 
 
@@ -476,7 +476,7 @@ def bootstrap_rate_diff_ci(low: pd.Series, high: pd.Series, resamples: int = 100
     means = []
     for hits in (high, low):
         h = hits.to_numpy(dtype=float)
-        means.append(h[_resample(rng, len(h), resamples)].mean(axis=1))
+        means.append(_per_resample(rng, len(h), resamples, lambda idx, h=h: h[idx].mean(axis=1)))
     return _percentile_ci(means[0] - means[1], level)
 
 
@@ -490,17 +490,17 @@ def bootstrap_lift_diff_ci(score: pd.Series, move: pd.Series, flag: pd.Series, r
     """
     s, m, f = score.to_numpy(dtype=float), move.to_numpy(dtype=float), flag.to_numpy(dtype=bool)
     n = len(s)
-    rng = np.random.default_rng(seed)
-    idx = _resample(rng, n, resamples)
-    ms, fs = m[idx], f[idx]
-    k = fs.sum(axis=1)
-    order = np.argsort(-s[idx], axis=1, kind="stable")
-    ranked = np.take_along_axis(ms, order, axis=1)
-    top = np.arange(n) < k[:, None]
-    with np.errstate(divide="ignore", invalid="ignore"):
-        rule = _lift_rows(ms, fs, k, n)
-        jev = _lift_rows(ranked, top, k, n)
-        return _percentile_ci(jev - rule, level)
+
+    def lift_diffs(idx: np.ndarray) -> np.ndarray:
+        ms, fs = m[idx], f[idx]
+        k = fs.sum(axis=1)
+        order = np.argsort(-s[idx], axis=1, kind="stable")
+        ranked = np.take_along_axis(ms, order, axis=1)
+        top = np.arange(n) < k[:, None]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return _lift_rows(ranked, top, k, n) - _lift_rows(ms, fs, k, n)
+
+    return _percentile_ci(_per_resample(np.random.default_rng(seed), n, resamples, lift_diffs), level)
 
 
 def _lift_rows(move: np.ndarray, flag: np.ndarray, k: np.ndarray, n: int) -> np.ndarray:
