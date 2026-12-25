@@ -500,9 +500,11 @@ def _report_problem(report: dict) -> str | None:
     for key in ("n", "rule_flagged"):
         if not _is_number(report.get(key)):
             return f"{key!r} missing or not a number"
-    # Optional: absent in older reports.
-    for key in ("hit_rate_top10_daily", "big_move_base_rate", "top10_days", "lift_diff_ci_low", "lift_diff_ci_high",
-                "spearman_ci_low", "spearman_ci_high"):
+    # Optional: undefined metrics are null, and some are absent in older reports. Every top-level metric
+    # build() formats belongs here, or a bad value reaches fmt_metric and takes down the whole page.
+    for key in ("gap_ratio", "gap_ci_low", "gap_ci_high", "random_gap_ratio", "spearman", "random_spearman",
+                "spearman_ci_low", "spearman_ci_high", "rule_lift", "jev_lift_same_budget",
+                "lift_diff_ci_low", "lift_diff_ci_high", "hit_rate_top10_daily", "big_move_base_rate", "top10_days"):
         if not (report.get(key) is None or _is_number(report[key])):
             return f"{key!r} not a number"
     by_score = report.get("by_score")
