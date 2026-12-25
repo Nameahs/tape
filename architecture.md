@@ -118,7 +118,7 @@ The test: do higher Jev materiality scores line up with bigger next-day stock mo
 | Lift of the item-code rule's flags, and of Jev's top k at the same alert volume (k = the rule's flag count), with a 90% bootstrap interval for Jev minus rule that recounts the flags and Jev's top k in each resample | Is Jev worth paying for over a regex; an interval spanning 0 means neither has a clear edge on this sample |
 | Cost per filing and latency | Proof it is cheap enough to run on everything |
 
-**Known weak spots.** Earnings releases are scheduled, so their moves are partly expected; the `surprise` question and a by-event-type breakdown address this. Jev may have seen some backfill-period news in training, so the live forward period (filings scored before prices exist) is the cleaner test and is reported separately.
+**Known weak spots.** Earnings releases are scheduled, so their moves are partly expected; the `surprise` question and a by-event-type breakdown address this. The breakdown lists every event type with 5+ filings but only gives its rank correlation from 20 filings up; below that it swings too much between samples to say anything about one kind of news. Jev may have seen some backfill-period news in training, so the live forward period (filings scored before prices exist) is the cleaner test and is reported separately.
 
 ## Stack and layout
 

@@ -47,6 +47,10 @@ MIN_OUTCOMES = 20  # below this the bucket means and the shuffled baseline are m
 WINSOR_PCT = 0.99
 # Fewest filings an event or direction group needs before its row is reported.
 MIN_GROUP = 5
+# Fewest filings an event group needs before its Spearman is reported (null below). On 5 to 15 filings a rank
+# correlation swings by +/-0.5 between samples: with no signal, |rho| > 0.5 on 8 filings happens about one time in
+# five, and a small group's extreme value reads as a strength or weakness of Jev on that kind of news.
+MIN_EVENT_SPEARMAN = 20
 # Which way a direction label says the stock should move. Mixed and neutral make no call, so they have no hit rate.
 DIRECTION_SIGN = {"good": 1, "bad": -1}
 # Lowest score counted as material news for the direction backtest: level 3, "real news investors would note".
@@ -558,7 +562,7 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
         ev: {
             "n": int(len(g)),
             "mean_abs_ar": float(move.loc[g.index].mean()),
-            "spearman": spearman(g["materiality"], g["abs_ar"]),
+            "spearman": spearman(g["materiality"], g["abs_ar"]) if len(g) >= MIN_EVENT_SPEARMAN else float("nan"),
         }
         for ev, g in df.groupby("event") if len(g) >= MIN_GROUP
     }
@@ -729,7 +733,7 @@ def _by_event_lines(by_event: dict[str, dict[str, float]]) -> list[str]:
     if not by_event:
         return []
     events = sorted(by_event.items(), key=lambda kv: (-kv[1]["n"], kv[0]))
-    return ["", "By event (5+ filings)", *(
+    return ["", f"By event ({MIN_GROUP}+ filings; Spearman for {MIN_EVENT_SPEARMAN}+)", *(
         f"  {ev}: {v['mean_abs_ar']:.2%} mean move, Spearman {fmt_metric(v['spearman'], '.2f')}  (n={v['n']})"
         for ev, v in events
     )]

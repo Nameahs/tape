@@ -393,6 +393,13 @@ BY_EVENT = {
 }
 
 
+def test_build_still_shows_small_group_spearman_from_older_reports(conn):
+    # Reports written before MIN_EVENT_SPEARMAN carry a value for groups under 20; they render as stored.
+    html = build(conn, {**REPORT, "by_event": {"restructuring": {"n": 7, "mean_abs_ar": 0.02, "spearman": 0.7}}}, NOW)
+    row = html[html.index("<td>restructuring</td>"):].split("</tr>")[0]
+    assert "0.70" in row
+
+
 def test_build_shows_results_within_each_event(conn):
     html = build(conn, {**REPORT, "by_event": BY_EVENT}, NOW)
     assert "Within each event type" in html

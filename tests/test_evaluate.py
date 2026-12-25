@@ -806,7 +806,7 @@ def test_format_report_lists_events_by_filing_count():
     df["event"] = ["mna"] * 120 + ["earnings_guidance"] * 76 + ["other"] * 4
     r = evaluate(df)
     lines = format_report(r).splitlines()
-    start = lines.index("By event (5+ filings)")
+    start = lines.index("By event (5+ filings; Spearman for 20+)")
     block = lines[start + 1:start + 3]
     assert block[0].startswith("  mna: ") and block[0].endswith("(n=120)")
     assert block[1].startswith("  earnings_guidance: ") and block[1].endswith("(n=76)")
@@ -820,6 +820,18 @@ def test_format_report_by_event_says_na_for_undefined_spearman():
     text = format_report(evaluate(df))
     other = next(line for line in text.splitlines() if line.startswith("  other:"))
     assert "Spearman n/a" in other
+
+
+def test_evaluate_leaves_spearman_out_for_event_groups_under_the_threshold():
+    df = _frame(signal=1.0, n=200)
+    df["event"] = ["mna"] * 170 + ["restructuring"] * 10 + ["legal_regulatory"] * 20
+    r = evaluate(df)
+    assert r.by_event["restructuring"]["n"] == 10
+    assert np.isfinite(r.by_event["restructuring"]["mean_abs_ar"])
+    assert np.isnan(r.by_event["restructuring"]["spearman"])
+    assert np.isfinite(r.by_event["legal_regulatory"]["spearman"])
+    small = next(line for line in format_report(r).splitlines() if line.startswith("  restructuring:"))
+    assert "Spearman n/a" in small and small.endswith("(n=10)")
 
 
 def test_format_report_omits_by_event_block_when_empty():
