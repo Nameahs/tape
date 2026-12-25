@@ -68,7 +68,7 @@ finds it held logs one line, prints and sends nothing, and exits 0; the other se
 | `TAPE_BRIEF_NOW`, `TAPE_DIGEST`, ... | see `tape/config.py` | Router thresholds. Materiality cutoffs must be 1 to 5, `TAPE_SURPRISE` and `TAPE_BOILERPLATE` 0 to 1. A `TAPE_DIGEST` or `TAPE_BRIEF_NOW_WITH_SURPRISE` at or above `TAPE_BRIEF_NOW`, or a `TAPE_SURPRISE` of 1, logs a warning, since that route or rule can never fire. So does a `TAPE_BOILERPLATE` of 0, which logs nearly every filing; 1 turns the boilerplate filter off |
 | `TAPE_<THRESHOLD>__<EVENT>` | none | Per-event override, e.g. `TAPE_BRIEF_NOW__EARNINGS_GUIDANCE=4.5`; event labels are the keys of `EVENTS` in `tape/score.py` |
 | `TELEGRAM_BOT_TOKEN` | none | Bot token from @BotFather. Only read by `tape digest --send`, which exits 1 without sending if it or `TELEGRAM_CHAT_ID` is missing; the token is masked in logged errors. See [deploy/agent37.md](deploy/agent37.md#3-telegram) for sending from a script versus letting the agent message you |
-| `TELEGRAM_CHAT_ID` | none | Chat the digest is sent to (a negative id for a group). Only read by `tape digest --send` |
+| `TELEGRAM_CHAT_ID` | none | Chat the digest is sent to (a negative id for a group). Only read by `tape digest --send`. If the group is upgraded to a supergroup, the send follows Telegram to the new id and logs a warning with the value to set here |
 
 ## Development
 

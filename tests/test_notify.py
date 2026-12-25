@@ -396,3 +396,54 @@ def test_send_telegram_first_message_failure_is_not_partial(sleeps):
     with pytest.raises(httpx.HTTPStatusError) as e:
         send_telegram("\n".join(["a" * 3000, "b" * 3000]), token="T", chat_id="42", client=httpx.Client())
     assert not isinstance(e.value, PartialSend)
+
+
+def _migrated(new_id=-1001234567890):
+    return httpx.Response(400, json={
+        "ok": False, "error_code": 400,
+        "description": "Bad Request: group chat was upgraded to a supergroup chat",
+        "parameters": {"migrate_to_chat_id": new_id},
+    })
+
+
+def _chat_ids(route):
+    return [json.loads(call.request.content)["chat_id"] for call in route.calls]
+
+
+@respx.mock
+def test_send_telegram_follows_a_supergroup_migration_for_the_whole_digest(sleeps, caplog):
+    ok = httpx.Response(200, json={"ok": True})
+    route = respx.post(API.format(token="T")).mock(side_effect=[_migrated(), ok, ok])
+    text = "\n".join(["a" * 3000, "b" * 3000])
+    with caplog.at_level("WARNING", logger="tape.notify"):
+        assert send_telegram(text, token="T", chat_id="-42", client=httpx.Client()) == 2
+    assert _chat_ids(route) == ["-42", "-1001234567890", "-1001234567890"]
+    assert "TELEGRAM_CHAT_ID=-1001234567890" in caplog.text
+    assert sleeps == [notify.CHUNK_GAP]  # the retry to the new id goes out at once
+
+
+@respx.mock
+def test_send_telegram_migration_retry_failing_raises_its_own_error_without_looping(sleeps):
+    gone = httpx.Response(400, json={"ok": False, "description": "Bad Request: chat not found"})
+    route = respx.post(API.format(token="T")).mock(side_effect=[_migrated(), gone, _migrated(-1009)])
+    with pytest.raises(httpx.HTTPStatusError, match="chat not found"):
+        send_telegram("hi", token="T", chat_id="-42", client=httpx.Client())
+    assert route.call_count == 2
+
+
+@respx.mock
+def test_send_telegram_migration_mid_digest_counts_earlier_chunks_as_sent(sleeps):
+    ok = httpx.Response(200, json={"ok": True})
+    route = respx.post(API.format(token="T")).mock(side_effect=[ok, _migrated(), ok])
+    text = "\n".join(["a" * 3000, "b" * 3000])
+    assert send_telegram(text, token="T", chat_id="-42", client=httpx.Client()) == 2
+    assert _chat_ids(route) == ["-42", "-42", "-1001234567890"]
+
+
+@pytest.mark.parametrize("new_id", [True, "-100123", None, -42])
+@respx.mock
+def test_send_telegram_ignores_a_malformed_or_same_migrate_id(sleeps, new_id):
+    route = respx.post(API.format(token="T")).mock(return_value=_migrated(new_id))
+    with pytest.raises(httpx.HTTPStatusError, match="upgraded to a supergroup"):
+        send_telegram("hi", token="T", chat_id="-42", client=httpx.Client())
+    assert route.call_count == 1

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 import time
@@ -10,6 +11,7 @@ import httpx
 
 from tape.config import ConfigError
 
+log = logging.getLogger(__name__)
 API = "https://api.telegram.org/bot{token}/sendMessage"
 LIMIT = 4096  # Telegram's max message length, in UTF-16 code units
 MAX_ATTEMPTS = 4  # per chunk, so one rate limit doesn't cut a digest off halfway
@@ -105,9 +107,8 @@ def send_telegram(text: str, token: str | None = None, chat_id: str | None = Non
             if sent:
                 time.sleep(CHUNK_GAP)
             try:
-                _post(http, API.format(token=token), {
-                    "chat_id": chat_id, "text": part, "disable_web_page_preview": True,
-                })
+                # A migration found on one chunk holds for the rest: the old id is dead for good.
+                chat_id = _deliver(http, API.format(token=token), chat_id, part)
             except httpx.HTTPError as e:
                 # httpx puts the request URL in the message, and the token is part of that URL. Callers log
                 # this, and the job log is kept on the workspace.
@@ -122,6 +123,41 @@ def send_telegram(text: str, token: str | None = None, chat_id: str | None = Non
     finally:
         if owned:
             http.close()
+
+
+def _deliver(client: httpx.Client, url: str, chat_id: str, text: str) -> str:
+    """Send one message and return the chat id it went to.
+
+    When a group is upgraded to a supergroup its old id stops working, and Telegram answers with a 400
+    that names the new one. The message is sent again, once, to that id; if that fails too, the error
+    from the retry is raised. Without this the digest fails every run until TELEGRAM_CHAT_ID is edited.
+    """
+    payload = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
+    try:
+        _post(client, url, payload)
+        return chat_id
+    except httpx.HTTPStatusError as e:
+        new_id = _migrated_to(e.response)
+        if new_id is None or new_id == chat_id:
+            raise
+    log.warning("Telegram chat %s was upgraded to a supergroup; sending to %s instead. "
+                "Set TELEGRAM_CHAT_ID=%s.", chat_id, new_id, new_id)
+    _post(client, url, {**payload, "chat_id": new_id})
+    return new_id
+
+
+def _migrated_to(resp: httpx.Response) -> str | None:
+    """The supergroup id from a "group chat was upgraded" 400 (parameters.migrate_to_chat_id), if any."""
+    if resp.status_code != 400:
+        return None
+    try:
+        new_id = resp.json()["parameters"]["migrate_to_chat_id"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    # bool is an int subclass; a true/false here is a malformed body, not chat id 1 or 0.
+    if not isinstance(new_id, int) or isinstance(new_id, bool):
+        return None
+    return str(new_id)
 
 
 def _credential(value: str | None, name: str) -> str:
