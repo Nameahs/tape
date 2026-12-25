@@ -1,4 +1,5 @@
 import json
+import tracemalloc
 import warnings
 from dataclasses import replace
 from datetime import date, datetime, time
@@ -1270,3 +1271,61 @@ def test_load_frame_carries_the_confidences(conn):
     conn.execute("INSERT INTO outcomes VALUES (?, '2026-10-07', -0.05, 0.01, -0.06, 0.06)", (f.accession_no,))
     row = load_frame(conn).iloc[0]
     assert row["materiality_confidence"] == 0.7 and pd.isna(row["direction_confidence"])
+
+
+@pytest.mark.parametrize("ci", [bootstrap_gap_ci, bootstrap_spearman_ci])
+@pytest.mark.parametrize("chunk", [1, 37, 100])
+def test_chunked_bootstrap_draws_match_one_batch(monkeypatch, ci, chunk):
+    # Drawing the resamples a chunk at a time must give the very draws one big batch would, so reports written
+    # before chunking don't shift. 37 doesn't divide 1000, so the last chunk is a short one.
+    df = _frame(signal=1.0, n=300)
+    monkeypatch.setattr("tape.evaluate.BOOTSTRAP_CHUNK", 1000)
+    whole = ci(df["materiality"], df["abs_ar"])
+    monkeypatch.setattr("tape.evaluate.BOOTSTRAP_CHUNK", chunk)
+    assert ci(df["materiality"], df["abs_ar"]) == whole
+
+
+def _peak_bytes(fn, *args) -> int:
+    tracemalloc.start()
+    try:
+        fn(*args)
+        return tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+@pytest.mark.parametrize("ci", [bootstrap_gap_ci, bootstrap_spearman_ci])
+def test_bootstrap_memory_scales_with_the_chunk_not_the_resamples(monkeypatch, ci):
+    # Peak memory is a few chunk x n arrays, so drawing 100 resamples at a time instead of all 1000 should cut it
+    # about tenfold (one batch of 1000 on 4,000 filings peaks at hundreds of MB).
+    df = _frame(signal=1.0, n=4000)
+    args = (df["materiality"], df["abs_ar"])
+    monkeypatch.setattr("tape.evaluate.BOOTSTRAP_CHUNK", 1000)
+    whole = _peak_bytes(ci, *args)
+    monkeypatch.setattr("tape.evaluate.BOOTSTRAP_CHUNK", 100)
+    assert _peak_bytes(ci, *args) * 5 < whole
+
+
+@pytest.mark.parametrize("chunk", [1, 37, 100])
+def test_chunked_draws_leave_every_interval_in_the_report_unchanged(monkeypatch, chunk):
+    # Covers the two-sample bootstraps too: the confidence splits draw the high half's resamples and then the low
+    # half's from one generator, so chunking must keep that order across both halves.
+    df = _frame(signal=1.0, n=300)
+    rng = np.random.default_rng(3)
+    df["materiality_confidence"] = rng.uniform(0, 1, len(df))
+    df["direction_confidence"] = rng.uniform(0, 1, len(df))
+    monkeypatch.setattr("tape.evaluate.BOOTSTRAP_CHUNK", 1000)
+    whole = evaluate(df).to_json()
+    monkeypatch.setattr("tape.evaluate.BOOTSTRAP_CHUNK", chunk)
+    chunked = evaluate(df)
+    assert chunked.to_json() == whole
+    assert {"materiality", "direction"} <= set(chunked.by_confidence)
+
+
+def test_lift_diff_bootstrap_memory_scales_with_the_chunk(monkeypatch):
+    df = _frame(signal=1.0, n=4000)
+    args = (df["materiality"], df["abs_ar"], rule_flag(df["items"]))
+    monkeypatch.setattr("tape.evaluate.BOOTSTRAP_CHUNK", 1000)
+    whole = _peak_bytes(bootstrap_lift_diff_ci, *args)
+    monkeypatch.setattr("tape.evaluate.BOOTSTRAP_CHUNK", 100)
+    assert _peak_bytes(bootstrap_lift_diff_ci, *args) * 5 < whole
