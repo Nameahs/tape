@@ -175,6 +175,8 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "hit_rate_top10_daily": "41%"}, "'hit_rate_top10_daily' not a number"),
     ({**REPORT, "big_move_base_rate": [0.38]}, "'big_move_base_rate' not a number"),
     ({**REPORT, "top10_days": "20"}, "'top10_days' not a number"),
+    ({**REPORT, "hit_rate_top10_diff_ci_low": "4%"}, "'hit_rate_top10_diff_ci_low' not a number"),
+    ({**REPORT, "hit_rate_top10_diff_ci_high": [0.15]}, "'hit_rate_top10_diff_ci_high' not a number"),
     ({**REPORT, "lift_diff_ci_low": "0.1"}, "'lift_diff_ci_low' not a number"),
     ({**REPORT, "lift_diff_ci_high": [0.4]}, "'lift_diff_ci_high' not a number"),
     ({**REPORT, "spearman_ci_low": "0.05"}, "'spearman_ci_low' not a number"),
@@ -509,11 +511,32 @@ def test_build_shows_top10_hit_rate_against_its_base_rate(conn):
     html = build(conn, {**REPORT, "hit_rate_top10_daily": 0.41, "big_move_base_rate": 0.38, "top10_days": 20}, NOW)
     tile = html[html.index("Top-10 daily picks &gt; 3%"):].split("</div>")[0]
     assert "<b>41%</b>" in tile
-    assert tile.endswith('<span class="muted">38% of all filings those days, 20 days</span>')
+    assert tile.endswith('<span class="muted">38% of all filings those days, 20 days; minus all, 90% CI n/a</span>')
+
+
+@pytest.mark.parametrize(("low", "high", "text"), [
+    (0.04, 0.15, "+4% to +15%"),
+    (-0.06, 0.09, "-6% to +9% (no clear edge)"),
+    (None, None, "n/a"),
+    (float("nan"), 0.1, "n/a"),
+])
+def test_build_top10_tile_shows_the_interval_over_the_base_rate(low, high, text, conn):
+    html = build(conn, {**REPORT, "hit_rate_top10_daily": 0.41, "big_move_base_rate": 0.38, "top10_days": 20,
+                        "hit_rate_top10_diff_ci_low": low, "hit_rate_top10_diff_ci_high": high}, NOW)
+    tile = html[html.index("Top-10 daily picks &gt; 3%"):].split("</div>")[0]
+    assert tile.endswith(f'20 days; minus all, 90% CI {text}</span>')
+
+
+def test_build_top10_tile_has_no_interval_without_a_qualifying_day(conn):
+    html = build(conn, {**REPORT, "hit_rate_top10_daily": None, "big_move_base_rate": None, "top10_days": 0,
+                        "hit_rate_top10_diff_ci_low": None, "hit_rate_top10_diff_ci_high": None}, NOW)
+    tile = html[html.index("Top-10 daily picks &gt; 3%"):].split("</div>")[0]
+    assert "minus all" not in tile
 
 
 @pytest.mark.parametrize(("extra", "value", "note"), [
-    ({"hit_rate_top10_daily": 0.41, "top10_days": 1}, "41%", "n/a of all filings those days, 1 day"),
+    ({"hit_rate_top10_daily": 0.41, "top10_days": 1}, "41%",
+     "n/a of all filings those days, 1 day; minus all, 90% CI n/a"),
     ({"hit_rate_top10_daily": None, "big_move_base_rate": None, "top10_days": 0}, "n/a",
      "n/a of all filings those days, 0 days"),
     ({}, "n/a", "n/a of all filings those days"),
