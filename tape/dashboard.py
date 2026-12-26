@@ -363,12 +363,24 @@ def _lift_diff_note(report: dict) -> str:
 
 def _top10_note(report: dict) -> str:
     """What the top-10 hit rate is up against: the share of every filing on the same days that moved over 3%
-    (n/a in reports written before it was recorded), and how many days it pools."""
+    (n/a in reports written before it was recorded), how many days it pools, and the 90% interval for the hit rate
+    minus that share when there are any (n/a in reports written before the interval)."""
     note = f"{fmt_metric(report.get('big_move_base_rate'), '.0%')} of all filings those days"
     days = report.get("top10_days")  # absent in the oldest reports
     if _is_number(days):
         note += f", {days:,} day{'' if days == 1 else 's'}"
+        if isinstance(days, (int, float)) and days > 0:
+            note += f"; minus all, 90% CI {_top10_diff_ci(report)}"
     return note
+
+
+def _top10_diff_ci(report: dict) -> str:
+    low, high = report.get("hit_rate_top10_diff_ci_low"), report.get("hit_rate_top10_diff_ci_high")
+    if not (isinstance(low, (int, float)) and isinstance(high, (int, float)) and _is_number(low)
+            and _is_number(high) and math.isfinite(low) and math.isfinite(high)):
+        return "n/a"
+    text = f"{low:+.0%} to {high:+.0%}"
+    return text + " (no clear edge)" if low <= 0 <= high else text
 
 
 def _coverage_note(report: dict) -> str:
@@ -530,7 +542,8 @@ def _report_problem(report: dict) -> str | None:
     # build() formats belongs here, or a bad value reaches fmt_metric and takes down the whole page.
     for key in ("gap_ratio", "gap_ci_low", "gap_ci_high", "random_gap_ratio", "spearman", "random_spearman",
                 "spearman_ci_low", "spearman_ci_high", "rule_lift", "jev_lift_same_budget",
-                "lift_diff_ci_low", "lift_diff_ci_high", "hit_rate_top10_daily", "big_move_base_rate", "top10_days"):
+                "lift_diff_ci_low", "lift_diff_ci_high", "hit_rate_top10_daily", "big_move_base_rate", "top10_days",
+                "hit_rate_top10_diff_ci_low", "hit_rate_top10_diff_ci_high"):
         if not (report.get(key) is None or _is_number(report[key])):
             return f"{key!r} not a number"
     by_score = report.get("by_score")
