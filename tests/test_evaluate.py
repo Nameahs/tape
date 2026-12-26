@@ -1,4 +1,5 @@
 import json
+import math
 import tracemalloc
 import warnings
 from dataclasses import replace
@@ -13,6 +14,8 @@ from tape.evaluate import (
     ET,
     MATERIAL_SCORE,
     MIN_CONFIDENCE_HALF,
+    MIN_GROUP,
+    MIN_MATERIAL_HIT,
     MIN_OUTCOMES,
     UNPRICED_SQL,
     NotEnoughOutcomes,
@@ -1009,7 +1012,7 @@ def test_format_report_lists_directions_in_a_fixed_order():
     df.loc[df.index[:10], "direction"] = "neutral"  # 20 good left
     df["materiality"] = np.linspace(1.0, 2.9, len(df))  # nothing material, so no material hit rate
     lines = format_report(evaluate(df)).splitlines()
-    start = lines.index("By direction (5+ filings)")
+    start = lines.index("By direction (5+ filings; scored 3+ hit rate for 20+)")
     block = [line for line in lines[start + 1:start + 7] if not line.startswith("    ")]
     assert block == [
         "  good: +2.00% mean move, 100% moved that way, 50% of all did  (n=20)",
@@ -1019,10 +1022,10 @@ def test_format_report_lists_directions_in_a_fixed_order():
     ]
 
 
-def _material_split(n_material: int = 10) -> pd.DataFrame:
-    """_directed(), with the first n_material good and bad filings scored 4 and the rest 2. The material ones all
-    moved the way their label says; half the routine ones moved the other way."""
-    df = _directed()
+def _material_split(n_material: int = 20) -> pd.DataFrame:
+    """_directed() with 60 filings per label, the first n_material good and bad ones scored 4 and the rest 2. The
+    material ones all moved the way their label says; half the routine ones moved the other way."""
+    df = _directed(n_good=60, n_bad=60, n_mixed=60)
     df["materiality"] = 2.0
     for label in ("good", "bad"):
         idx = df.index[df["direction"] == label]
@@ -1037,28 +1040,46 @@ def _material_split(n_material: int = 10) -> pd.DataFrame:
 def test_by_direction_reports_hit_rate_over_material_filings():
     r = evaluate(_material_split())
     good, bad = r.by_direction["good"], r.by_direction["bad"]
-    assert good["hit_rate"] == pytest.approx(20 / 30) and bad["hit_rate"] == pytest.approx(20 / 30)
-    assert (good["material_n"], good["material_hit_rate"]) == (10, 1.0)
-    assert (bad["material_n"], bad["material_hit_rate"]) == (10, 1.0)
+    assert good["hit_rate"] == pytest.approx(40 / 60) and bad["hit_rate"] == pytest.approx(40 / 60)
+    assert (good["material_n"], good["material_hit_rate"]) == (20, 1.0)
+    assert (bad["material_n"], bad["material_hit_rate"]) == (20, 1.0)
 
 
 def test_by_direction_counts_score_three_as_material():
     df = _material_split()
     df.loc[df["materiality"] == 4.0, "materiality"] = MATERIAL_SCORE
-    assert evaluate(df).by_direction["good"]["material_n"] == 10
+    assert evaluate(df).by_direction["good"]["material_n"] == 20
 
 
 def test_by_direction_material_hit_rate_needs_enough_filings():
-    data = _strict_loads(evaluate(_material_split(n_material=4)).to_json())
-    assert data["by_direction"]["good"]["material_n"] == 4
+    data = _strict_loads(evaluate(_material_split(n_material=10)).to_json())
+    assert data["by_direction"]["good"]["material_n"] == 10  # kept, so a reader sees why the rate is missing
     assert data["by_direction"]["good"]["material_hit_rate"] is None
+
+
+def test_by_direction_material_hit_rate_starts_at_min_material_hit():
+    below = evaluate(_material_split(n_material=MIN_MATERIAL_HIT - 1)).by_direction["good"]
+    assert below["material_n"] == MIN_MATERIAL_HIT - 1
+    assert np.isnan(below["material_hit_rate"]) and np.isnan(below["material_base_rate"])
+    assert np.isnan(below["material_hit_diff_ci_low"]) and np.isnan(below["material_hit_diff_ci_high"])
+    at = evaluate(_material_split(n_material=MIN_MATERIAL_HIT)).by_direction["good"]
+    assert at["material_hit_rate"] == 1.0
+    assert math.isfinite(at["material_base_rate"]) and math.isfinite(at["material_hit_diff_ci_low"])
+
+
+def test_by_direction_all_filings_hit_rate_still_needs_only_min_group():
+    df = _directed(n_good=MIN_GROUP, n_bad=30, n_mixed=30)
+    df["materiality"] = 4.0
+    good = evaluate(df).by_direction["good"]
+    assert good["hit_rate"] == 1.0
+    assert np.isnan(good["material_hit_rate"])  # 5 material good filings is too few for the material rate
 
 
 def test_by_direction_material_hit_rate_is_null_for_labels_without_a_call():
     df = _material_split()
     df.loc[df["direction"] == "mixed", "materiality"] = 4.0
     data = _strict_loads(evaluate(df).to_json())
-    assert data["by_direction"]["mixed"]["material_n"] == 30
+    assert data["by_direction"]["mixed"]["material_n"] == 60
     assert data["by_direction"]["mixed"]["material_hit_rate"] is None
 
 
@@ -1079,15 +1100,15 @@ def test_by_direction_base_rate_counts_a_flat_move_for_neither_side():
 def test_by_direction_material_base_rate_is_over_every_material_filing():
     df = _material_split()
     rising_mixed = df.index[(df["direction"] == "mixed") & (df["abnormal_return"] > 0)]
-    df.loc[rising_mixed, "materiality"] = 4.0  # 10 good + 15 mixed rose, 10 bad fell
+    df.loc[rising_mixed, "materiality"] = 4.0  # 20 good + 30 mixed rose, 20 bad fell
     by_direction = evaluate(df).by_direction
     good, bad = by_direction["good"], by_direction["bad"]
-    assert good["material_base_rate"] == pytest.approx(25 / 35)
-    assert bad["material_base_rate"] == pytest.approx(10 / 35)
+    assert good["material_base_rate"] == pytest.approx(50 / 70)
+    assert bad["material_base_rate"] == pytest.approx(20 / 70)
 
 
 def test_by_direction_base_rates_are_null_where_there_is_no_hit_rate():
-    data = _strict_loads(evaluate(_material_split(n_material=4)).to_json())
+    data = _strict_loads(evaluate(_material_split(n_material=10)).to_json())
     assert data["by_direction"]["mixed"]["base_rate"] is None
     assert data["by_direction"]["mixed"]["material_base_rate"] is None
     assert data["by_direction"]["good"]["base_rate"] is not None
@@ -1097,10 +1118,10 @@ def test_by_direction_base_rates_are_null_where_there_is_no_hit_rate():
 def test_format_report_shows_material_hit_rate_where_there_is_one():
     lines = format_report(evaluate(_material_split())).splitlines()
     good = next(line for line in lines if line.startswith("  good:"))
-    assert good.endswith("67% moved that way, 50% of all did (100% of 10 scored 3+, 50% of all scored 3+ did)  (n=30)")
+    assert good.endswith("67% moved that way, 50% of all did (100% of 20 scored 3+, 50% of all scored 3+ did)  (n=60)")
     mixed = next(line for line in lines if line.startswith("  mixed:"))
     assert "scored" not in mixed
-    few = format_report(evaluate(_material_split(n_material=4))).splitlines()
+    few = format_report(evaluate(_material_split(n_material=10))).splitlines()
     assert "scored" not in next(line for line in few if line.startswith("  good:"))
 
 
@@ -1109,7 +1130,7 @@ def test_format_report_leaves_out_base_rates_a_report_does_not_have():
     for v in r.by_direction.values():
         v["base_rate"] = v["material_base_rate"] = float("nan")
     good = next(line for line in format_report(r).splitlines() if line.startswith("  good:"))
-    assert good.endswith("67% moved that way (100% of 10 scored 3+)  (n=30)")
+    assert good.endswith("67% moved that way (100% of 20 scored 3+)  (n=60)")
 
 
 def _noise_direction(n: int = 200, seed: int = 3) -> pd.DataFrame:
@@ -1148,7 +1169,7 @@ def test_by_direction_hit_diff_interval_covers_the_point_gap():
 
 
 def test_by_direction_hit_diff_intervals_are_null_where_there_is_no_hit_rate():
-    data = _strict_loads(evaluate(_material_split(n_material=4)).to_json())
+    data = _strict_loads(evaluate(_material_split(n_material=10)).to_json())
     mixed, good = data["by_direction"]["mixed"], data["by_direction"]["good"]
     assert all(mixed[k] is None for k in ("hit_diff_ci_low", "hit_diff_ci_high",
                                            "material_hit_diff_ci_low", "material_hit_diff_ci_high"))
@@ -1168,7 +1189,7 @@ def test_format_report_shows_hit_diff_interval_under_each_called_label():
     assert lines[i + 1].startswith("    minus all filings: 90% CI ")
     assert "(no clear difference)" in lines[i + 1]
     assert "; scored 3+ minus all scored 3+: 90% CI " in lines[i + 1]
-    few = format_report(evaluate(_material_split(n_material=4))).splitlines()
+    few = format_report(evaluate(_material_split(n_material=10))).splitlines()
     i = next(i for i, line in enumerate(few) if line.startswith("  good:"))
     assert few[i + 1].startswith("    minus all filings: ") and "scored" not in few[i + 1]
     mixed = next(i for i, line in enumerate(few) if line.startswith("  mixed:"))
