@@ -369,14 +369,15 @@ def _top10_note(report: dict) -> str:
     days = report.get("top10_days")  # absent in the oldest reports
     if _is_number(days):
         note += f", {days:,} day{'' if days == 1 else 's'}"
-        if days > 0:
+        if isinstance(days, (int, float)) and days > 0:
             note += f"; minus all, 90% CI {_top10_diff_ci(report)}"
     return note
 
 
 def _top10_diff_ci(report: dict) -> str:
     low, high = report.get("hit_rate_top10_diff_ci_low"), report.get("hit_rate_top10_diff_ci_high")
-    if not (_is_number(low) and _is_number(high) and math.isfinite(low) and math.isfinite(high)):
+    if not (isinstance(low, (int, float)) and isinstance(high, (int, float)) and _is_number(low)
+            and _is_number(high) and math.isfinite(low) and math.isfinite(high)):
         return "n/a"
     text = f"{low:+.0%} to {high:+.0%}"
     return text + " (no clear edge)" if low <= 0 <= high else text

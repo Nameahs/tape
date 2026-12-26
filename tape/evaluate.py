@@ -12,6 +12,7 @@ import logging
 import math
 import sqlite3
 from bisect import bisect_left, bisect_right
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Protocol
@@ -538,7 +539,7 @@ def bootstrap_hit_diff_ci(called: pd.Series, hit: pd.Series, within: pd.Series |
     return _percentile_ci(_per_resample(np.random.default_rng(seed), len(h), resamples, diffs), level)
 
 
-def bootstrap_top10_diff_ci(hits: np.ndarray, picks: np.ndarray, movers: np.ndarray, filings: np.ndarray,
+def bootstrap_top10_diff_ci(hits: Sequence[int], picks: Sequence[int], movers: Sequence[int], filings: Sequence[int],
                             resamples: int = 1000, level: float = 0.90, seed: int = 7) -> tuple[float, float]:
     """Percentile bootstrap interval for the pooled top-10 hit rate minus the pooled base rate.
 
