@@ -248,7 +248,8 @@ def _by_direction_table(by_direction: dict | None) -> str:
     return ('<h3>Does the direction call get the sign right?</h3>'
             '<p class="muted">"All filings" is how many moved that way whatever their label: the bar a hit rate has '
             'to clear. "Minus all, 90% CI" is a bootstrap interval for the difference; a grey one spans 0, so the '
-            'label shows no edge over a label-blind call.</p><div class="scroll"><table>'
+            'label shows no edge over a label-blind call. The score 3+ columns wait for 20 such filings per label.</p>'
+            '<div class="scroll"><table>'
             '<tr><th>Direction</th><th class="num">Filings</th><th class="num">Mean abnormal return</th>'
             '<th class="num">Moved that way</th><th class="num">All filings</th><th class="num">Minus all, 90% CI</th>'
             '<th class="num">Moved that way, score 3+</th><th class="num">All filings, score 3+</th>'
@@ -272,9 +273,15 @@ def _hit_diff_ci(v: dict, key: str) -> str:
 
 
 def _material_hit(v: dict) -> str:
-    """Hit rate over the filings scored 3 or higher, with how many there were; n/a in older reports."""
+    """Hit rate over the filings scored 3 or higher, with how many there were; n/a in older reports. A report that
+    withholds the rate (fewer than 20 such filings) still gives the count, so the cell says why it is n/a."""
     rate = fmt_metric(v.get("material_hit_rate"), ".0%")
-    return rate if rate == "n/a" else f"{rate} of {v['material_n']:,}"
+    if rate != "n/a":
+        return f"{rate} of {v['material_n']:,}"
+    n = v.get("material_n")
+    if isinstance(n, (int, float)) and _is_number(n) and n > 0 and v.get("hit_rate") is not None:
+        return f'<span class="muted">n/a, {n:,} so far</span>'
+    return rate
 
 
 # The metrics each confidence split reports per half; anything else in a half is ignored.
