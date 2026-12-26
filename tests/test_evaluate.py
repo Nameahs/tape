@@ -26,6 +26,7 @@ from tape.evaluate import (
     bootstrap_rate_diff_ci,
     bootstrap_spearman_ci,
     bootstrap_spearman_diff_ci,
+    bootstrap_top10_diff_ci,
     compute_outcomes,
     evaluate,
     event_day,
@@ -896,6 +897,45 @@ def test_big_move_base_rate_ignores_days_too_small_to_choose_from():
     thin["event_day"] = [f"2026-10-{1 + i // 10:02d}" for i in range(30)]
     thin["abs_ar"] = 0.5
     assert evaluate(pd.concat([df, thin], ignore_index=True)).big_move_base_rate == pytest.approx(base)
+
+
+def test_top10_diff_interval_spans_zero_when_scores_are_noise():
+    r = evaluate(_frame(signal=0.0, n=400))
+    assert r.hit_rate_top10_diff_ci_low < 0 < r.hit_rate_top10_diff_ci_high
+    diff = r.hit_rate_top10_daily - r.big_move_base_rate
+    assert r.hit_rate_top10_diff_ci_low <= diff <= r.hit_rate_top10_diff_ci_high
+    assert "; minus all: 90% CI " in format_report(r) and "(no clear difference)" in format_report(r)
+
+
+def test_top10_diff_interval_is_above_zero_when_the_top10_are_the_movers():
+    df = _frame(signal=0.0, n=400)  # 20 days of 20 filings
+    df["abs_ar"] = np.where(df.groupby("event_day")["materiality"].rank(ascending=False) <= 10, 0.08, 0.005)
+    df["abnormal_return"] = df["abs_ar"]
+    r = evaluate(df)
+    assert r.hit_rate_top10_daily == 1.0 and r.big_move_base_rate == pytest.approx(0.5)
+    # Every day is the same, so every resample of days gives exactly +50 points.
+    assert r.hit_rate_top10_diff_ci_low == pytest.approx(0.5)
+    assert r.hit_rate_top10_diff_ci_high == pytest.approx(0.5)
+    assert "; minus all: 90% CI +50% to +50%" in format_report(r)
+
+
+def test_top10_diff_interval_is_null_without_a_qualifying_day():
+    df = _frame(signal=1.0, n=200)
+    df["event_day"] = [f"2026-09-{1 + i % 25:02d}" for i in range(200)]  # 8 filings a day
+    r = evaluate(df)
+    assert np.isnan(r.hit_rate_top10_diff_ci_low) and np.isnan(r.hit_rate_top10_diff_ci_high)
+    loaded = _strict_loads(r.to_json())
+    assert loaded["hit_rate_top10_diff_ci_low"] is None and loaded["hit_rate_top10_diff_ci_high"] is None
+    assert "; minus all:" not in format_report(r)
+    assert all(math.isnan(v) for v in bootstrap_top10_diff_ci([], [], [], []))
+
+
+def test_top10_diff_interval_resamples_days_not_picks():
+    # Two days: one where all 10 picks moved and one where none did, against a 50% base rate both days. Pooled the
+    # point estimate is 0, but drawing both days the same way is likely, so the interval reaches +/-50 points;
+    # treating the 20 picks as independent would make it far narrower.
+    low, high = bootstrap_top10_diff_ci([10, 0], [10, 10], [10, 10], [20, 20])
+    assert low == pytest.approx(-0.5) and high == pytest.approx(0.5)
 
 
 def test_big_move_base_rate_can_match_a_useless_ranking():

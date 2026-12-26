@@ -324,6 +324,11 @@ class Report:
     # Share of every filing on those same days that moved more than BIG_MOVE, picked by Jev or not: what the
     # top-10 hit rate scores against. NaN when there are no such days (and in reports written before it existed).
     big_move_base_rate: float = float("nan")
+    # 90% bootstrap interval for hit_rate_top10_daily - big_move_base_rate, resampling whole event days (picks on
+    # one day share a market, so they aren't independent draws). NaN when there are no such days (and in reports
+    # written before it existed).
+    hit_rate_top10_diff_ci_low: float = float("nan")
+    hit_rate_top10_diff_ci_high: float = float("nan")
     # 90% bootstrap interval for jev_lift_same_budget - rule_lift, the rule flag count and Jev's top-k recomputed in
     # each resample. Spanning 0 means neither beats the other on this sample. NaN when no resample defines both lifts
     # (and in reports written before it existed).
@@ -533,6 +538,24 @@ def bootstrap_hit_diff_ci(called: pd.Series, hit: pd.Series, within: pd.Series |
     return _percentile_ci(_per_resample(np.random.default_rng(seed), len(h), resamples, diffs), level)
 
 
+def bootstrap_top10_diff_ci(hits: np.ndarray, picks: np.ndarray, movers: np.ndarray, filings: np.ndarray,
+                            resamples: int = 1000, level: float = 0.90, seed: int = 7) -> tuple[float, float]:
+    """Percentile bootstrap interval for the pooled top-10 hit rate minus the pooled base rate.
+
+    Each argument has one entry per qualifying event day: the top picks that moved, how many picks, the day's
+    filings that moved, and how many filings. Days are resampled with replacement and both rates re-pooled in each
+    draw, so a few volatile days can't pass for many independent picks. NaNs when there are no days.
+    """
+    h, p, m, f = (np.asarray(a, dtype=float) for a in (hits, picks, movers, filings))
+    if not len(h):
+        return float("nan"), float("nan")
+
+    def diffs(idx: np.ndarray) -> np.ndarray:
+        return h[idx].sum(axis=1) / p[idx].sum(axis=1) - m[idx].sum(axis=1) / f[idx].sum(axis=1)
+
+    return _percentile_ci(_per_resample(np.random.default_rng(seed), len(h), resamples, diffs), level)
+
+
 def _lift_rows(move: np.ndarray, flag: np.ndarray, k: np.ndarray, n: int) -> np.ndarray:
     """`_lift` for each row: mean move of the k flagged over mean move of the rest, NaN where undefined."""
     flagged = (move * flag).sum(axis=1) / k
@@ -577,16 +600,17 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
     # so a day with one filing can't weigh as much as a busy one.
     # The base rate pools every filing on the same days: busy 8-K days skew small-cap and volatile, so a large
     # share of them clears BIG_MOVE whatever Jev scored them.
-    hits = picks = top10_days = movers = day_filings = 0
+    day_hits, day_picks, day_movers, day_filings = [], [], [], []
     for _, g in df.groupby("event_day"):
         if len(g) <= DAILY_PICKS:
             continue
         top = g.nlargest(DAILY_PICKS, "materiality")
-        hits += int((top["abs_ar"] > BIG_MOVE).sum())
-        picks += len(top)
-        top10_days += 1
-        movers += int((g["abs_ar"] > BIG_MOVE).sum())
-        day_filings += len(g)
+        day_hits.append(int((top["abs_ar"] > BIG_MOVE).sum()))
+        day_picks.append(len(top))
+        day_movers.append(int((g["abs_ar"] > BIG_MOVE).sum()))
+        day_filings.append(len(g))
+    hits, picks, movers, filings = sum(day_hits), sum(day_picks), sum(day_movers), sum(day_filings)
+    top10_low, top10_high = bootstrap_top10_diff_ci(day_hits, day_picks, day_movers, day_filings, seed=seed)
 
     rng = np.random.default_rng(seed)
     rand_gaps, rand_rhos = [], []
@@ -636,8 +660,10 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
         cost_per_filing_usd=float(df["cost_usd"].mean()) if df["cost_usd"].notna().any() else float("nan"),
         median_latency_ms=float(df["latency_ms"].median()),
         cost_unknown=int(df["cost_usd"].isna().sum()),
-        top10_days=top10_days,
-        big_move_base_rate=movers / day_filings if day_filings else float("nan"),
+        top10_days=len(day_picks),
+        big_move_base_rate=movers / filings if filings else float("nan"),
+        hit_rate_top10_diff_ci_low=top10_low,
+        hit_rate_top10_diff_ci_high=top10_high,
         lift_diff_ci_low=lift_low,
         lift_diff_ci_high=lift_high,
         spearman_ci_low=rho_low,
@@ -779,7 +805,8 @@ def format_report(r: Report) -> str:
         f"Spearman score vs move: {fmt_metric(r.spearman, '.3f')}"
         f"  ({_spearman_ci_text(r)}; random {fmt_metric(r.random_spearman, '.3f')})",
         f"Top-{DAILY_PICKS} daily picks moving > {BIG_MOVE:.0%}: {fmt_metric(r.hit_rate_top10_daily, '.0%')}"
-        f"{_vs_all_text(r.big_move_base_rate)}  ({r.top10_days} days with more than {DAILY_PICKS} filings)",
+        f"{_vs_all_text(r.big_move_base_rate)}  ({r.top10_days} days with more than {DAILY_PICKS} filings)"
+        f"{_top10_diff_text(r)}",
         f"Item-code rule flags {r.rule_flagged}: lift {fmt_metric(r.rule_lift, '.2f', 'x')}; "
         f"Jev top {r.rule_flagged}: lift {fmt_metric(r.jev_lift_same_budget, '.2f', 'x')}; "
         f"Jev minus rule: {_diff_ci_text(r.lift_diff_ci_low, r.lift_diff_ci_high, '+.2f')}",
@@ -841,6 +868,13 @@ def _vs_all_text(rate: float) -> str:
     if not math.isfinite(rate):
         return ""
     return f" vs {rate:.0%} of all filings those days"
+
+
+def _top10_diff_text(r: Report) -> str:
+    """"; minus all, 90% CI ..." after the top-10 line, or nothing when there are no qualifying days."""
+    if r.top10_days == 0:
+        return ""
+    return f"; minus all: {_diff_ci_text(r.hit_rate_top10_diff_ci_low, r.hit_rate_top10_diff_ci_high, '+.0%')}"
 
 
 def _base_text(rate: float | None, over: str) -> str:
