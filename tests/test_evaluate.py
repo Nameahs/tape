@@ -1010,7 +1010,7 @@ def test_format_report_lists_directions_in_a_fixed_order():
     df["materiality"] = np.linspace(1.0, 2.9, len(df))  # nothing material, so no material hit rate
     lines = format_report(evaluate(df)).splitlines()
     start = lines.index("By direction (5+ filings)")
-    block = lines[start + 1:start + 5]
+    block = [line for line in lines[start + 1:start + 7] if not line.startswith("    ")]
     assert block == [
         "  good: +2.00% mean move, 100% moved that way, 50% of all did  (n=20)",
         "  bad: -3.00% mean move, 100% moved that way, 50% of all did  (n=30)",
@@ -1110,6 +1110,79 @@ def test_format_report_leaves_out_base_rates_a_report_does_not_have():
         v["base_rate"] = v["material_base_rate"] = float("nan")
     good = next(line for line in format_report(r).splitlines() if line.startswith("  good:"))
     assert good.endswith("67% moved that way (100% of 10 scored 3+)  (n=30)")
+
+
+def _noise_direction(n: int = 200, seed: int = 3) -> pd.DataFrame:
+    """Labels and signed moves drawn independently: a direction call with no skill at all."""
+    rng = np.random.default_rng(seed)
+    df = _frame(signal=0.0, n=n)
+    df["direction"] = rng.choice(["good", "bad"], size=n)
+    ar = rng.choice([-0.02, 0.02], size=n)
+    df["abnormal_return"] = ar
+    df["abs_ar"] = np.abs(ar)
+    df["materiality"] = rng.choice([2.0, 4.0], size=n)
+    return df
+
+
+def test_by_direction_hit_diff_interval_spans_zero_for_a_label_with_no_skill():
+    for label in ("good", "bad"):
+        v = evaluate(_noise_direction()).by_direction[label]
+        assert v["hit_diff_ci_low"] < 0 < v["hit_diff_ci_high"]
+        assert v["material_hit_diff_ci_low"] < 0 < v["material_hit_diff_ci_high"]
+
+
+def test_by_direction_hit_diff_interval_is_above_zero_for_a_label_that_is_always_right():
+    df = _noise_direction()
+    df["abnormal_return"] = np.where(df["direction"] == "good", 0.02, -0.02)
+    df["abs_ar"] = df["abnormal_return"].abs()
+    for label in ("good", "bad"):
+        v = evaluate(df).by_direction[label]
+        assert 0 < v["hit_diff_ci_low"] <= v["hit_diff_ci_high"]
+        assert 0 < v["material_hit_diff_ci_low"] <= v["material_hit_diff_ci_high"]
+
+
+def test_by_direction_hit_diff_interval_covers_the_point_gap():
+    v = evaluate(_noise_direction()).by_direction["good"]
+    gap = v["hit_rate"] - v["base_rate"]
+    assert v["hit_diff_ci_low"] <= gap <= v["hit_diff_ci_high"]
+
+
+def test_by_direction_hit_diff_intervals_are_null_where_there_is_no_hit_rate():
+    data = _strict_loads(evaluate(_material_split(n_material=4)).to_json())
+    mixed, good = data["by_direction"]["mixed"], data["by_direction"]["good"]
+    assert all(mixed[k] is None for k in ("hit_diff_ci_low", "hit_diff_ci_high",
+                                           "material_hit_diff_ci_low", "material_hit_diff_ci_high"))
+    assert good["hit_diff_ci_low"] is not None
+    assert good["material_hit_diff_ci_low"] is None and good["material_hit_diff_ci_high"] is None
+
+
+def test_by_direction_hit_diff_interval_is_reproducible_for_a_seed():
+    df = _noise_direction()
+    a, b = evaluate(df, seed=11).by_direction["good"], evaluate(df, seed=11).by_direction["good"]
+    assert (a["hit_diff_ci_low"], a["hit_diff_ci_high"]) == (b["hit_diff_ci_low"], b["hit_diff_ci_high"])
+
+
+def test_format_report_shows_hit_diff_interval_under_each_called_label():
+    lines = format_report(evaluate(_noise_direction())).splitlines()
+    i = next(i for i, line in enumerate(lines) if line.startswith("  good:"))
+    assert lines[i + 1].startswith("    minus all filings: 90% CI ")
+    assert "(no clear difference)" in lines[i + 1]
+    assert "; scored 3+ minus all scored 3+: 90% CI " in lines[i + 1]
+    few = format_report(evaluate(_material_split(n_material=4))).splitlines()
+    i = next(i for i, line in enumerate(few) if line.startswith("  good:"))
+    assert few[i + 1].startswith("    minus all filings: ") and "scored" not in few[i + 1]
+    mixed = next(i for i, line in enumerate(few) if line.startswith("  mixed:"))
+    assert not few[mixed + 1].startswith("    ")
+
+
+def test_format_report_shows_n_a_for_a_hit_diff_interval_a_report_does_not_have():
+    r = evaluate(_material_split())
+    for v in r.by_direction.values():
+        for k in ("hit_diff_ci_low", "hit_diff_ci_high", "material_hit_diff_ci_low", "material_hit_diff_ci_high"):
+            v.pop(k)
+    lines = format_report(r).splitlines()
+    i = next(i for i, line in enumerate(lines) if line.startswith("  good:"))
+    assert lines[i + 1] == "    minus all filings: 90% CI n/a; scored 3+ minus all scored 3+: 90% CI n/a"
 
 
 def test_format_report_omits_by_direction_block_when_empty():

@@ -239,17 +239,36 @@ def _by_direction_table(by_direction: dict | None) -> str:
         f'<tr><td>{escape(label)}</td><td class="num">{v["n"]:,}</td><td class="num">{v["mean_ar"]:+.2%}</td>'
         f'<td class="num">{fmt_metric(v.get("hit_rate"), ".0%")}</td>'
         f'<td class="num">{fmt_metric(v.get("base_rate"), ".0%")}</td>'
+        f'<td class="num">{_hit_diff_ci(v, "hit_diff_ci")}</td>'
         f'<td class="num">{_material_hit(v)}</td>'
-        f'<td class="num">{fmt_metric(v.get("material_base_rate"), ".0%")}</td></tr>'
+        f'<td class="num">{fmt_metric(v.get("material_base_rate"), ".0%")}</td>'
+        f'<td class="num">{_hit_diff_ci(v, "material_hit_diff_ci")}</td></tr>'
         for label, v in sorted(by_direction.items(), key=lambda kv: (order.get(kv[0], len(order)), kv[0]))
     )
     return ('<h3>Does the direction call get the sign right?</h3>'
             '<p class="muted">"All filings" is how many moved that way whatever their label: the bar a hit rate has '
-            'to clear.</p><div class="scroll"><table>'
+            'to clear. "Minus all, 90% CI" is a bootstrap interval for the difference; a grey one spans 0, so the '
+            'label shows no edge over a label-blind call.</p><div class="scroll"><table>'
             '<tr><th>Direction</th><th class="num">Filings</th><th class="num">Mean abnormal return</th>'
-            '<th class="num">Moved that way</th><th class="num">All filings</th>'
-            '<th class="num">Moved that way, score 3+</th><th class="num">All filings, score 3+</th></tr>'
+            '<th class="num">Moved that way</th><th class="num">All filings</th><th class="num">Minus all, 90% CI</th>'
+            '<th class="num">Moved that way, score 3+</th><th class="num">All filings, score 3+</th>'
+            '<th class="num">Minus all, score 3+, 90% CI</th></tr>'
             + rows + "</table></div>")
+
+
+# Each direction's intervals for hit rate minus base rate, as key prefixes (each has _low and _high).
+HIT_DIFF_KEYS = ("hit_diff_ci", "material_hit_diff_ci")
+
+
+def _hit_diff_ci(v: dict, key: str) -> str:
+    """"+3% to +11%", greyed when it spans 0 (no evidence the label beats the base rate); n/a when the report has
+    no interval there (older reports, labels without a call, too few material filings)."""
+    low, high = v.get(f"{key}_low"), v.get(f"{key}_high")
+    if not (isinstance(low, (int, float)) and isinstance(high, (int, float)) and _is_number(low)
+            and _is_number(high) and math.isfinite(low) and math.isfinite(high)):
+        return "n/a"
+    text = f"{low:+.0%} to {high:+.0%}"
+    return f'<span class="muted">{text}</span>' if low <= 0 <= high else text
 
 
 def _material_hit(v: dict) -> str:
@@ -536,7 +555,9 @@ def _report_problem(report: dict) -> str | None:
                     and (v.get("hit_rate") is None or _is_number(v["hit_rate"]))
                     and (v.get("material_hit_rate") is None
                          or (_is_number(v["material_hit_rate"]) and _is_number(v.get("material_n"))))
-                    and all(v.get(k) is None or _is_number(v[k]) for k in ("base_rate", "material_base_rate"))):
+                    and all(v.get(k) is None or _is_number(v[k]) for k in ("base_rate", "material_base_rate",
+                                                                            *(f"{p}_{end}" for p in HIT_DIFF_KEYS
+                                                                              for end in ("low", "high"))))):
                 return f"direction {k!r} needs numeric 'n' and 'mean_ar'"
     by_confidence = report.get("by_confidence")  # optional: older reports don't have it
     if by_confidence is not None:
