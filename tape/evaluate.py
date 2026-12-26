@@ -341,6 +341,8 @@ class Report:
     # material_n and material_hit_rate are the same over filings scored MATERIAL_SCORE or higher; the hit rate is
     # None when fewer than MIN_GROUP of them are left. base_rate and material_base_rate are what a label-blind call
     # would score: the share of all evaluated filings (or all scored MATERIAL_SCORE+) that moved the label's way.
+    # hit_diff_ci_low/high and material_hit_diff_ci_low/high are 90% bootstrap intervals for hit rate minus base
+    # rate (None where the hit rate is).
     by_direction: dict[str, dict[str, float]] = field(default_factory=dict)
     # Whether Jev's confidence means anything: filings split at the median confidence, below it ("low") and at or
     # above it ("high"). "materiality" gives each half's n, spearman and gap_ratio; "direction" gives each half's n
@@ -503,6 +505,29 @@ def bootstrap_lift_diff_ci(score: pd.Series, move: pd.Series, flag: pd.Series, r
     return _percentile_ci(_per_resample(np.random.default_rng(seed), n, resamples, lift_diffs), level)
 
 
+def bootstrap_hit_diff_ci(called: pd.Series, hit: pd.Series, within: pd.Series | None = None,
+                          resamples: int = 1000, level: float = 0.90, seed: int = 7) -> tuple[float, float]:
+    """Percentile bootstrap interval for a label's hit rate minus its base rate.
+
+    The hit rate is the share of `called` rows (those within `within`, when given) that are `hit`; the base rate
+    is the share of all rows within `within` that are. Every row is resampled, not just the called ones, so the
+    base rate moves with each draw as well; resamples with no called row are dropped.
+    """
+    h = hit.to_numpy(dtype=bool)
+    w = np.ones(len(h), dtype=bool) if within is None else within.to_numpy(dtype=bool)
+    c = called.to_numpy(dtype=bool) & w
+
+    def diffs(idx: np.ndarray) -> np.ndarray:
+        hi, ci, wi = h[idx], c[idx], w[idx]
+        n_called, n_within = ci.sum(axis=1), wi.sum(axis=1)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            rate = (hi & ci).sum(axis=1) / n_called
+            base = (hi & wi).sum(axis=1) / n_within
+        return np.where((n_called > 0) & (n_within > 0), rate - base, np.nan)
+
+    return _percentile_ci(_per_resample(np.random.default_rng(seed), len(h), resamples, diffs), level)
+
+
 def _lift_rows(move: np.ndarray, flag: np.ndarray, k: np.ndarray, n: int) -> np.ndarray:
     """`_lift` for each row: mean move of the k flagged over mean move of the rest, NaN where undefined."""
     flagged = (move * flag).sum(axis=1) / k
@@ -583,7 +608,7 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
         }
         for ev, g in df.groupby("event") if len(g) >= MIN_GROUP
     }
-    by_direction = _by_direction(df["direction"], df["abnormal_return"], df["materiality"], cap)
+    by_direction = _by_direction(df["direction"], df["abnormal_return"], df["materiality"], cap, seed)
     by_confidence = _by_confidence(df, move, seed)
 
     return Report(
@@ -620,7 +645,7 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
 
 
 def _by_direction(direction: pd.Series, ar: pd.Series, materiality: pd.Series,
-                  cap: float) -> dict[str, dict[str, float]]:
+                  cap: float, seed: int = 7) -> dict[str, dict[str, float]]:
     """Mean signed abnormal return and hit rate for each direction label with MIN_GROUP or more filings, and the
     hit rate again over just the filings scored MATERIAL_SCORE or higher. Each hit rate comes with its base rate:
     the share of every evaluated filing (or every material one) that moved the label's way, whatever its label.
@@ -633,6 +658,9 @@ def _by_direction(direction: pd.Series, ar: pd.Series, materiality: pd.Series,
     The base rate is the bar a hit rate has to clear, not 50%: the share of filings that beat SPY on their event
     day drifts with the sample (dilutive financings push it down, a small-cap rally up), so a 58% hit rate for
     good is little skill if 56% of all filings rose anyway.
+    Each hit rate minus its base rate also gets a 90% bootstrap interval (hit_diff_ci_low/high and
+    material_hit_diff_ci_low/high, NaN where the rate is): a few points over the base rate on a few dozen filings
+    is what a label with no skill produces.
     """
     signed = ar.clip(lower=-cap, upper=cap) if math.isfinite(cap) else ar
     moved_all = np.sign(ar)
@@ -645,6 +673,13 @@ def _by_direction(direction: pd.Series, ar: pd.Series, materiality: pd.Series,
         moved = np.sign(ar.loc[g.index])
         material = materiality.loc[g.index] >= MATERIAL_SCORE
         material_n = int(material.sum())
+        nan_ci = (float("nan"), float("nan"))
+        hit_ci = material_ci = nan_ci
+        if sign:
+            called, hit = direction == label, moved_all == sign
+            hit_ci = bootstrap_hit_diff_ci(called, hit, seed=seed)
+            if material_n >= MIN_GROUP:
+                material_ci = bootstrap_hit_diff_ci(called, hit, is_material, seed=seed)
         out[str(label)] = {
             "n": int(len(g)),
             "mean_ar": float(g.mean()),
@@ -655,6 +690,10 @@ def _by_direction(direction: pd.Series, ar: pd.Series, materiality: pd.Series,
             "base_rate": float((moved_all == sign).mean()) if sign else float("nan"),
             "material_base_rate": (float((moved_all[is_material] == sign).mean())
                                    if sign and material_n >= MIN_GROUP else float("nan")),
+            "hit_diff_ci_low": hit_ci[0],
+            "hit_diff_ci_high": hit_ci[1],
+            "material_hit_diff_ci_low": material_ci[0],
+            "material_hit_diff_ci_high": material_ci[1],
         }
     return out
 
@@ -775,7 +814,20 @@ def _by_direction_lines(by_direction: dict[str, dict[str, float]]) -> list[str]:
                 hit_text += (f" ({material_hit:.0%} of {v['material_n']} scored {MATERIAL_SCORE:g}+"
                              f"{_base_text(v.get('material_base_rate'), f'all scored {MATERIAL_SCORE:g}+')})")
         lines.append(f"  {label}: {v['mean_ar']:+.2%} mean move{hit_text}  (n={v['n']})")
+        if label in DIRECTION_SIGN:
+            lines.append(_hit_diff_line(v))
     return lines
+
+
+def _hit_diff_line(v: dict) -> str:
+    """The interval for a label's hit rate minus its base rate, and the material one when there is a material
+    hit rate."""
+    text = f"    minus all filings: {_diff_ci_text(v.get('hit_diff_ci_low'), v.get('hit_diff_ci_high'), '+.0%')}"
+    material_hit = v.get("material_hit_rate")
+    if material_hit is not None and math.isfinite(material_hit):
+        text += (f"; scored {MATERIAL_SCORE:g}+ minus all scored {MATERIAL_SCORE:g}+: "
+                 f"{_diff_ci_text(v.get('material_hit_diff_ci_low'), v.get('material_hit_diff_ci_high'), '+.0%')}")
+    return text
 
 
 def _vs_all_text(rate: float) -> str:
