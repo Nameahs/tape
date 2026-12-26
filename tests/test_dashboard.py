@@ -458,6 +458,23 @@ def test_build_shows_material_hit_rate_and_na_without_one(conn):
     assert good_row.endswith('<td class="num">n/a</td>')
 
 
+def test_build_gives_the_material_count_when_the_rate_is_withheld(conn):
+    by_direction = {"good": {"n": 40, "mean_ar": 0.01, "hit_rate": 0.6, "material_n": 12, "material_hit_rate": None},
+                    "mixed": {"n": 30, "mean_ar": 0.0, "hit_rate": None, "material_n": 25}}
+    html = build(conn, {**REPORT, "by_direction": by_direction}, NOW)
+    assert "wait for 20 such filings" in html
+    good_row = html[html.index("<td>good</td>"):].split("</tr>")[0]
+    assert '<span class="muted">n/a, 12 so far</span>' in good_row
+    mixed_row = html[html.index("<td>mixed</td>"):].split("</tr>")[0]  # makes no call, so no count either
+    assert "so far" not in mixed_row
+
+
+def test_build_still_shows_a_small_material_hit_rate_from_an_older_report(conn):
+    old = {"bad": {"n": 9, "mean_ar": -0.01, "hit_rate": 0.6, "material_n": 5, "material_hit_rate": 0.8}}
+    html = build(conn, {**REPORT, "by_direction": old}, NOW)
+    assert "80% of 5" in html
+
+
 def test_build_shows_base_rates_beside_the_hit_rates(conn):
     html = build(conn, {**REPORT, "by_direction": BY_DIRECTION}, NOW)
     assert "All filings, score 3+" in html

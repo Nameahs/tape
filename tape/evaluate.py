@@ -56,6 +56,10 @@ DIRECTION_SIGN = {"good": 1, "bad": -1}
 # Lowest score counted as material news for the direction backtest: level 3, "real news investors would note".
 # Below it the next-day move is mostly market noise, so its sign says little about whether the label was right.
 MATERIAL_SCORE = 3.0
+# Fewest filings scored MATERIAL_SCORE+ a direction label needs before its material hit rate (and that rate's base
+# rate and interval) is reported. On 5 filings a hit rate can only be 0%, 20%, ... 100%, and a coin-flip label lands
+# on 80% or more about one time in five; that is the number that decides whether a brief's tone is trusted.
+MIN_MATERIAL_HIT = 20
 # Fewest filings each side of a confidence split needs. Scores from before confidence was stored have none, so the
 # split is left out until enough newer ones have outcomes; below this a half's Spearman or hit rate is mostly noise.
 MIN_CONFIDENCE_HALF = MIN_OUTCOMES
@@ -339,8 +343,9 @@ class Report:
     # Signed next-day move by Jev's direction label (MIN_GROUP+ filings): n, mean_ar (abnormal return clipped to
     # +/- abs_ar_cap), and hit_rate, the share that moved the way the label says (None for mixed and neutral).
     # material_n and material_hit_rate are the same over filings scored MATERIAL_SCORE or higher; the hit rate is
-    # None when fewer than MIN_GROUP of them are left. base_rate and material_base_rate are what a label-blind call
-    # would score: the share of all evaluated filings (or all scored MATERIAL_SCORE+) that moved the label's way.
+    # None when fewer than MIN_MATERIAL_HIT of them are left. base_rate and material_base_rate are what a
+    # label-blind call would score: the share of all evaluated filings (or all scored MATERIAL_SCORE+) that moved
+    # the label's way.
     # hit_diff_ci_low/high and material_hit_diff_ci_low/high are 90% bootstrap intervals for hit rate minus base
     # rate (None where the hit rate is).
     by_direction: dict[str, dict[str, float]] = field(default_factory=dict)
@@ -647,7 +652,8 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
 def _by_direction(direction: pd.Series, ar: pd.Series, materiality: pd.Series,
                   cap: float, seed: int = 7) -> dict[str, dict[str, float]]:
     """Mean signed abnormal return and hit rate for each direction label with MIN_GROUP or more filings, and the
-    hit rate again over just the filings scored MATERIAL_SCORE or higher. Each hit rate comes with its base rate:
+    hit rate again over just the filings scored MATERIAL_SCORE or higher (once there are MIN_MATERIAL_HIT of them;
+    material_n is kept below that so a reader sees why the rate is missing). Each hit rate comes with its base rate:
     the share of every evaluated filing (or every material one) that moved the label's way, whatever its label.
 
     The mean clips both tails at the cap used for the absolute moves, for the same reason: one buyout or
@@ -678,7 +684,7 @@ def _by_direction(direction: pd.Series, ar: pd.Series, materiality: pd.Series,
         if sign:
             called, hit = direction == label, moved_all == sign
             hit_ci = bootstrap_hit_diff_ci(called, hit, seed=seed)
-            if material_n >= MIN_GROUP:
+            if material_n >= MIN_MATERIAL_HIT:
                 material_ci = bootstrap_hit_diff_ci(called, hit, is_material, seed=seed)
         out[str(label)] = {
             "n": int(len(g)),
@@ -686,10 +692,10 @@ def _by_direction(direction: pd.Series, ar: pd.Series, materiality: pd.Series,
             "hit_rate": float((moved == sign).mean()) if sign else float("nan"),
             "material_n": material_n,
             "material_hit_rate": (float((moved[material] == sign).mean())
-                                  if sign and material_n >= MIN_GROUP else float("nan")),
+                                  if sign and material_n >= MIN_MATERIAL_HIT else float("nan")),
             "base_rate": float((moved_all == sign).mean()) if sign else float("nan"),
             "material_base_rate": (float((moved_all[is_material] == sign).mean())
-                                   if sign and material_n >= MIN_GROUP else float("nan")),
+                                   if sign and material_n >= MIN_MATERIAL_HIT else float("nan")),
             "hit_diff_ci_low": hit_ci[0],
             "hit_diff_ci_high": hit_ci[1],
             "material_hit_diff_ci_low": material_ci[0],
@@ -803,7 +809,7 @@ def _by_direction_lines(by_direction: dict[str, dict[str, float]]) -> list[str]:
         return []
     order = {label: i for i, label in enumerate(("good", "bad", "mixed", "neutral"))}
     labels = sorted(by_direction, key=lambda label: (order.get(label, len(order)), label))
-    lines = ["", f"By direction ({MIN_GROUP}+ filings)"]
+    lines = ["", f"By direction ({MIN_GROUP}+ filings; scored {MATERIAL_SCORE:g}+ hit rate for {MIN_MATERIAL_HIT}+)"]
     for label in labels:
         v = by_direction[label]
         hit_text = ""
