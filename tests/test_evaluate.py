@@ -34,6 +34,7 @@ from tape.evaluate import (
     evaluate,
     event_day,
     format_report,
+    is_forward,
     load_frame,
     market_close,
     not_priced,
@@ -985,13 +986,17 @@ def test_format_report_says_na_when_no_score_has_a_latency():
     r = evaluate(df)
     assert np.isnan(r.median_latency_ms)
     text = format_report(r)
-    assert text.endswith("median latency n/a")
+    assert _cost_line(text).endswith("median latency n/a")
     assert "nan" not in text
     assert _strict_loads(r.to_json())["median_latency_ms"] is None
 
 
 def test_format_report_prints_median_latency_in_ms():
-    assert format_report(evaluate(_frame(signal=1.0, n=200))).endswith("median latency 120 ms")
+    assert _cost_line(format_report(evaluate(_frame(signal=1.0, n=200)))).endswith("median latency 120 ms")
+
+
+def _cost_line(text: str) -> str:
+    return next(line for line in text.splitlines() if line.startswith("Jev cost per filing:"))
 
 
 # Wed Nov 25 to Mon Nov 30, 2026: closed for Thanksgiving, 1 pm close on Friday Nov 27.
@@ -1561,3 +1566,72 @@ def test_format_report_says_na_for_an_event_interval_no_resample_defined():
     r.by_event["mna"].update(spearman_ci_low=float("nan"), spearman_ci_high=float("nan"))
     mna = next(line for line in format_report(r).splitlines() if line.startswith("  mna:"))
     assert "(90% CI n/a)" in mna and "nan" not in mna
+
+
+@pytest.mark.parametrize(
+    ("scored_at", "day", "forward"),
+    [
+        ("2026-10-06T19:59:59Z", "2026-10-06", True),   # 3:59:59 pm ET, before the close
+        ("2026-10-06T20:00:00Z", "2026-10-06", False),  # at the close: the move is known
+        ("2026-10-06T23:30:00Z", "2026-10-07", True),   # after hours, judged on the next day
+        ("2027-01-15T14:00:00Z", "2026-10-07", False),  # a backfill months later
+        ("2026-11-27T17:30:00Z", "2026-11-27", True),   # 12:30 pm on the early close
+        ("2026-11-27T18:00:00Z", "2026-11-27", False),  # 1:00 pm, the early close itself
+    ],
+)
+def test_is_forward(scored_at, day, forward):
+    assert is_forward(scored_at, day) is forward
+
+
+def test_load_frame_marks_filings_scored_before_their_close_as_forward(conn):
+    for i, scored_at in ((1, "2026-10-07T14:00:00Z"), (2, "2026-12-01T03:00:00Z")):
+        f = make_filing(i)
+        db.upsert_filing(conn, f)
+        db.upsert_score(conn, make_score(f.accession_no))
+        conn.execute("UPDATE scores SET scored_at = ? WHERE accession_no = ?", (scored_at, f.accession_no))
+        conn.execute("INSERT INTO outcomes VALUES (?, '2026-10-07', 0.05, 0.01, 0.04, 0.04)", (f.accession_no,))
+    df = load_frame(conn).sort_values("accession_no")
+    assert df["forward"].tolist() == [True, False]
+
+
+def test_forward_block_is_empty_below_min_outcomes_but_counts():
+    df = _frame(signal=2.0)
+    df["forward"] = False
+    df.loc[df.index[:MIN_OUTCOMES - 1], "forward"] = True
+    r = evaluate(df)
+    assert r.forward_n == MIN_OUTCOMES - 1 and r.forward == {}
+    assert _strict_loads(r.to_json())["forward"] == {}
+    assert f"{MIN_OUTCOMES - 1} filings; metrics from {MIN_OUTCOMES}" in format_report(r)
+
+
+def test_forward_block_repeats_the_headline_metrics_over_forward_filings():
+    df = _frame(signal=2.0)
+    df["forward"] = np.arange(len(df)) < 100  # 5 on each of the 20 event days
+    r = evaluate(df)
+    f = r.forward
+    assert r.forward_n == f["n"] == 100
+    fwd = df[df["forward"]]
+    assert f["spearman"] == pytest.approx(spearman(fwd["materiality"], fwd["abs_ar"]))
+    assert f["spearman"] > 0.3 and f["gap_ratio"] > 1.5
+    assert f["gap_ci_low"] < f["gap_ratio"] < f["gap_ci_high"]
+    assert f["spearman_ci_low"] < f["spearman"] < f["spearman_ci_high"]
+    # 100 filings over 20 days is 5 a day: no day has more than DAILY_PICKS, so no top-10 rate.
+    assert f["top10_days"] == 0 and math.isnan(f["hit_rate_top10_daily"])
+    assert _strict_loads(r.to_json())["forward"]["hit_rate_top10_daily"] is None
+    text = format_report(r)
+    assert "Live forward period (scored before the event day's close): 100 filings" in text
+    assert "  Spearman score vs move: " in text.split("Live forward period")[1]
+
+
+def test_forward_block_has_a_top10_rate_on_busy_forward_days():
+    df = _frame(signal=2.0)
+    df["forward"] = True
+    r = evaluate(df)
+    assert r.forward["top10_days"] == r.top10_days
+    assert r.forward["hit_rate_top10_daily"] == pytest.approx(r.hit_rate_top10_daily)
+    assert "minus all: 90% CI" in format_report(r).split("Live forward period")[1]
+
+
+def test_a_frame_without_scored_at_is_all_backfill():
+    r = evaluate(_frame(signal=2.0))
+    assert r.forward_n == 0 and r.forward == {}
