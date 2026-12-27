@@ -68,6 +68,8 @@ MIN_CONFIDENCE_HALF = MIN_OUTCOMES
 # build several more arrays of that shape, so drawing all 1000 together would need gigabytes once the store holds a
 # year of outcomes. Chunks come from the same generator in order, so the draws (and the intervals) don't change.
 BOOTSTRAP_CHUNK = 100
+# Share of bootstrap draws on which a statistic must be defined for its interval to be reported (see _percentile_ci).
+MIN_DEFINED_DRAWS = 0.9
 
 
 # Scored filings with a ticker and no outcome, accepted at or after an instant. Unpriceable filings
@@ -416,10 +418,18 @@ def bootstrap_gap_ci(score: pd.Series, move: pd.Series, resamples: int = 1000, l
 
 
 def _percentile_ci(values: np.ndarray, level: float) -> tuple[float, float]:
-    """The central `level` interval of the finite bootstrap draws, or NaNs when none is finite."""
-    values = values[np.isfinite(values)]
-    if not len(values):
+    """The central `level` interval of the finite bootstrap draws, or NaNs when fewer than MIN_DEFINED_DRAWS of
+    them are finite.
+
+    `values` holds one entry per requested draw, NaN where the statistic was undefined. The draws that survive
+    aren't a random subset: they are the ones that happened to contain the rare rows the statistic needs (a rule
+    flag, a called filing, a non-constant side), so an interval from a small share of them is narrower than the
+    sample supports and is reported as n/a instead.
+    """
+    finite = np.isfinite(values)
+    if not len(values) or finite.sum() < MIN_DEFINED_DRAWS * len(values):
         return float("nan"), float("nan")
+    values = values[finite]
     tail = (1 - level) / 2 * 100
     low, high = np.percentile(values, [tail, 100 - tail])
     return float(low), float(high)
