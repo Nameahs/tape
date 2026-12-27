@@ -208,6 +208,9 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "by_confidence": {"materiality": {"low": {"n": 3}, "high": {"n": 3}}}}, "split 'materiality'"),
     ({**REPORT, "by_confidence": {"direction": {"median": 0.5, "low": {"n": 30, "hit_rate": 0.5}}}},
      "'high' half"),
+    ({**REPORT, "forward_n": "12"}, "'forward_n' not a number"),
+    ({**REPORT, "forward_n": 40, "forward": [1]}, "'forward' not an object"),
+    ({**REPORT, "forward_n": 40, "forward": {"n": 40, "spearman": "0.2"}}, "forward 'spearman' not a number"),
     ({**REPORT, "by_confidence": {"direction": {"median": 0.5, "low": {"n": 30, "hit_rate": "50%"},
                                                 "high": {"n": 30}}}}, "'low' half"),
 ])
@@ -705,3 +708,36 @@ def test_build_shows_na_interval_for_events_in_older_reports(conn):
     html = build(conn, {**REPORT, "by_event": BY_EVENT}, NOW)
     mna_row = html[html.index("<td>mna</td>"):].split("</tr>")[0]
     assert "0.31" in mna_row and mna_row.endswith('<td class="num">n/a</td>')
+
+
+def test_build_shows_nothing_for_the_forward_period_in_older_reports(conn):
+    assert "Live forward period" not in build(conn, REPORT, NOW)
+
+
+def test_build_shows_how_many_forward_filings_there_are_before_it_can_evaluate_them(conn):
+    html = build(conn, {**REPORT, "forward_n": 12, "forward": {}}, NOW)
+    assert "<h3>Live forward period</h3>" in html
+    assert "12 filings scored before their event day's close so far, too few to evaluate" in html
+    assert html.count("Rank correlation") == 1  # only the full-sample tile
+
+
+def test_build_shows_forward_period_tiles(conn, tmp_path):
+    df = _frame(signal=2.0)
+    df["forward"] = True
+    path = tmp_path / "eval.json"
+    path.write_text(evaluate(df).to_json())
+
+    html = write(conn, tmp_path / "dash.html", path).read_text()
+
+    forward = html.split("<h3>Live forward period</h3>")[1]
+    assert "400 filings scored before their event day's close" in forward
+    assert "Rank correlation" in forward and "Top-10 daily picks" in forward
+    assert "90% CI" in forward and "random" not in forward.split("</div></div>")[0]
+    assert "nan" not in html
+
+
+def test_build_shows_na_for_undefined_forward_metrics(conn):
+    forward = {"n": 25, "gap_ratio": None, "spearman": None, "top10_days": 0}
+    html = build(conn, {**REPORT, "forward_n": 25, "forward": forward}, NOW)
+    section = html.split("<h3>Live forward period</h3>")[1]
+    assert "<b>n/a</b>" in section and "nan" not in html

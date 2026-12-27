@@ -268,16 +268,29 @@ def not_priced(conn: sqlite3.Connection, now: datetime | None = None) -> tuple[i
     return int(row["unpriced"]), int(row["no_ticker"])
 
 
+def is_forward(scored_at: str, day: str) -> bool:
+    """Whether a filing was scored before its event day's close, so before the move it is judged on could be known.
+
+    Those are the live forward period: Jev can't have seen the outcome in training. A filing scored after that
+    close (a backfill, or a pass that caught up late) is backfill. A reroute keeps the original scored_at, so a
+    filing stays on the side it was first scored on.
+    """
+    d = date.fromisoformat(day)
+    return datetime.fromisoformat(scored_at) < datetime.combine(d, market_close(d), ET)
+
+
 def load_frame(conn: sqlite3.Connection) -> pd.DataFrame:
-    return pd.read_sql_query(
+    df = pd.read_sql_query(
         """
         SELECT f.accession_no, f.ticker, f.items, s.materiality, s.event, s.direction, s.surprise, s.cost_usd,
-               s.latency_ms, s.materiality_confidence, s.direction_confidence, o.event_day, o.abnormal_return,
-               o.abs_abnormal_return AS abs_ar
+               s.latency_ms, s.materiality_confidence, s.direction_confidence, s.scored_at, o.event_day,
+               o.abnormal_return, o.abs_abnormal_return AS abs_ar
         FROM outcomes o JOIN scores s USING (accession_no) JOIN filings f USING (accession_no)
         """,
         conn,
     )
+    df["forward"] = [is_forward(t, d) for t, d in zip(df["scored_at"], df["event_day"], strict=True)]
+    return df
 
 
 def spearman(x: pd.Series, y: pd.Series) -> float:
@@ -364,6 +377,13 @@ class Report:
     # A key is absent when either half would have fewer than MIN_CONFIDENCE_HALF filings (scores stored before
     # confidence was recorded have none).
     by_confidence: dict[str, dict] = field(default_factory=dict)
+    # The live forward period: filings scored before their event day's close (see is_forward), the ones Jev can't
+    # have seen the outcome of in training. forward_n counts them whatever their number; `forward` repeats the
+    # headline metrics over just them (n, gap_ratio and gap_ci_low/high, spearman and spearman_ci_low/high,
+    # hit_rate_top10_daily, big_move_base_rate, top10_days, hit_rate_top10_diff_ci_low/high) and is empty below
+    # MIN_OUTCOMES forward filings. The gap uses the full sample's cap, so it is on the same scale as gap_ratio.
+    forward_n: int = 0
+    forward: dict[str, float] = field(default_factory=dict)
 
     def to_json(self) -> str:
         # Undefined metrics (no rule flags, all scores tied, ...) are NaN in memory. Bare NaN tokens
@@ -606,22 +626,7 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
     order = _ranked(score)
     n = len(df)
 
-    # Only days with more filings than picks: on a thinner day the "top 10" is every filing, so Jev chose
-    # nothing and the day would just pull the rate toward the base rate. Picks are pooled across days,
-    # so a day with one filing can't weigh as much as a busy one.
-    # The base rate pools every filing on the same days: busy 8-K days skew small-cap and volatile, so a large
-    # share of them clears BIG_MOVE whatever Jev scored them.
-    day_hits, day_picks, day_movers, day_filings = [], [], [], []
-    for _, g in df.groupby("event_day"):
-        if len(g) <= DAILY_PICKS:
-            continue
-        top = g.nlargest(DAILY_PICKS, "materiality")
-        day_hits.append(int((top["abs_ar"] > BIG_MOVE).sum()))
-        day_picks.append(len(top))
-        day_movers.append(int((g["abs_ar"] > BIG_MOVE).sum()))
-        day_filings.append(len(g))
-    hits, picks, movers, filings = sum(day_hits), sum(day_picks), sum(day_movers), sum(day_filings)
-    top10_low, top10_high = bootstrap_top10_diff_ci(day_hits, day_picks, day_movers, day_filings, seed=seed)
+    top10 = _top10(df, seed)
 
     rng = np.random.default_rng(seed)
     rand_gaps, rand_rhos = [], []
@@ -643,6 +648,8 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
     by_event = {ev: _event_entry(g, move, seed) for ev, g in df.groupby("event") if len(g) >= MIN_GROUP}
     by_direction = _by_direction(df["direction"], df["abnormal_return"], df["materiality"], cap, seed)
     by_confidence = _by_confidence(df, move, seed)
+    # Frames built by hand (and stores read before scored_at was loaded) have no forward column: all backfill.
+    forward = df["forward"].astype(bool) if "forward" in df else pd.Series(False, index=df.index)
 
     return Report(
         n=n,
@@ -653,7 +660,7 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
         gap_ci_low=ci_low,
         gap_ci_high=ci_high,
         spearman=spearman(score, raw_move),
-        hit_rate_top10_daily=hits / picks if picks else float("nan"),
+        hit_rate_top10_daily=top10["hit_rate_top10_daily"],
         random_gap_ratio=_mean_defined(rand_gaps),
         random_spearman=_mean_defined(rand_rhos),
         rule_flagged=k,
@@ -664,10 +671,10 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
         cost_per_filing_usd=float(df["cost_usd"].mean()) if df["cost_usd"].notna().any() else float("nan"),
         median_latency_ms=float(df["latency_ms"].median()),
         cost_unknown=int(df["cost_usd"].isna().sum()),
-        top10_days=len(day_picks),
-        big_move_base_rate=movers / filings if filings else float("nan"),
-        hit_rate_top10_diff_ci_low=top10_low,
-        hit_rate_top10_diff_ci_high=top10_high,
+        top10_days=int(top10["top10_days"]),
+        big_move_base_rate=top10["big_move_base_rate"],
+        hit_rate_top10_diff_ci_low=top10["hit_rate_top10_diff_ci_low"],
+        hit_rate_top10_diff_ci_high=top10["hit_rate_top10_diff_ci_high"],
         lift_diff_ci_low=lift_low,
         lift_diff_ci_high=lift_high,
         spearman_ci_low=rho_low,
@@ -676,7 +683,61 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
         capped=capped,
         by_direction=by_direction,
         by_confidence=by_confidence,
+        forward_n=int(forward.sum()),
+        forward=_forward_block(df[forward], move, seed),
     )
+
+
+def _top10(df: pd.DataFrame, seed: int) -> dict[str, float]:
+    """The top-10 daily hit rate, its base rate, how many days it pools and the 90% interval for the difference.
+
+    Only days with more filings than picks: on a thinner day the "top 10" is every filing, so Jev chose
+    nothing and the day would just pull the rate toward the base rate. Picks are pooled across days,
+    so a day with one filing can't weigh as much as a busy one.
+    The base rate pools every filing on the same days: busy 8-K days skew small-cap and volatile, so a large
+    share of them clears BIG_MOVE whatever Jev scored them.
+    """
+    day_hits, day_picks, day_movers, day_filings = [], [], [], []
+    for _, g in df.groupby("event_day"):
+        if len(g) <= DAILY_PICKS:
+            continue
+        top = g.nlargest(DAILY_PICKS, "materiality")
+        day_hits.append(int((top["abs_ar"] > BIG_MOVE).sum()))
+        day_picks.append(len(top))
+        day_movers.append(int((g["abs_ar"] > BIG_MOVE).sum()))
+        day_filings.append(len(g))
+    hits, picks, movers, filings = sum(day_hits), sum(day_picks), sum(day_movers), sum(day_filings)
+    low, high = bootstrap_top10_diff_ci(day_hits, day_picks, day_movers, day_filings, seed=seed)
+    return {
+        "hit_rate_top10_daily": hits / picks if picks else float("nan"),
+        "big_move_base_rate": movers / filings if filings else float("nan"),
+        "top10_days": len(day_picks),
+        "hit_rate_top10_diff_ci_low": low,
+        "hit_rate_top10_diff_ci_high": high,
+    }
+
+
+def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int) -> dict[str, float]:
+    """The headline metrics over the forward-period rows `fwd`, or {} below MIN_OUTCOMES of them.
+
+    `move` is the full sample's capped |abnormal return|: recapping at the forward rows' own 99th percentile would
+    put the two gaps on different scales, and on a few dozen filings would cap little more than the largest one.
+    """
+    if len(fwd) < MIN_OUTCOMES:
+        return {}
+    score, capped, raw = fwd["materiality"], move.loc[fwd.index], fwd["abs_ar"]
+    gap_low, gap_high = bootstrap_gap_ci(score, capped, seed=seed)
+    rho_low, rho_high = bootstrap_spearman_ci(score, raw, seed=seed)
+    return {
+        "n": int(len(fwd)),
+        "gap_ratio": _gap(score, capped),
+        "gap_ci_low": gap_low,
+        "gap_ci_high": gap_high,
+        "spearman": spearman(score, raw),
+        "spearman_ci_low": rho_low,
+        "spearman_ci_high": rho_high,
+        **_top10(fwd, seed),
+    }
 
 
 def _event_entry(g: pd.DataFrame, move: pd.Series, seed: int) -> dict[str, float]:
@@ -827,8 +888,39 @@ def format_report(r: Report) -> str:
         f"Jev top {r.rule_flagged}: lift {fmt_metric(r.jev_lift_same_budget, '.2f', 'x')}; "
         f"Jev minus rule: {_diff_ci_text(r.lift_diff_ci_low, r.lift_diff_ci_high, '+.2f')}",
         f"Jev cost per filing: {_cost_text(r)}, median latency {fmt_metric(r.median_latency_ms, '.0f', ' ms')}",
+        *_forward_lines(r),
     ]
     return "\n".join(lines)
+
+
+def _forward_lines(r: Report) -> list[str]:
+    """The live forward period on its own: always its size, and the headline metrics once there are enough."""
+    title = f"Live forward period (scored before the event day's close): {r.forward_n:,} filings"
+    f = r.forward
+    if not f:
+        return ["", f"{title}; metrics from {MIN_OUTCOMES}"]
+    gap_ci, rho_ci = (_interval_text(f.get(f"{k}_ci_low"), f.get(f"{k}_ci_high"), spec)
+                      for k, spec in (("gap", ".2f"), ("spearman", ".2f")))
+    lines = [
+        "",
+        title,
+        f"  Top 10% vs bottom 50%: {fmt_metric(f.get('gap_ratio'), '.2f', 'x')}  ({gap_ci})",
+        f"  Spearman score vs move: {fmt_metric(f.get('spearman'), '.3f')}  ({rho_ci})",
+        f"  Top-{DAILY_PICKS} daily picks moving > {BIG_MOVE:.0%}: {fmt_metric(f.get('hit_rate_top10_daily'), '.0%')}"
+        f"{_vs_all_text(f.get('big_move_base_rate', float('nan')))}  ({f.get('top10_days', 0)} days with more than "
+        f"{DAILY_PICKS} filings)",
+    ]
+    if f.get("top10_days"):
+        lines[-1] += ("; minus all: " + _diff_ci_text(f.get("hit_rate_top10_diff_ci_low"),
+                                                      f.get("hit_rate_top10_diff_ci_high"), "+.0%"))
+    return lines
+
+
+def _interval_text(low: float | None, high: float | None, spec: str) -> str:
+    """"90% CI 0.12 to 0.40", or "90% CI n/a" when either bound is missing or undefined."""
+    if low is None or high is None or not (math.isfinite(low) and math.isfinite(high)):
+        return "90% CI n/a"
+    return f"90% CI {low:{spec}} to {high:{spec}}"
 
 
 def _by_event_lines(by_event: dict[str, dict[str, float]]) -> list[str]:

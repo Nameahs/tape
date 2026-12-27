@@ -20,6 +20,10 @@ ET = ZoneInfo("America/New_York")
 DAILY_DAYS = 14
 # The materiality buckets `tape evaluate` writes, in score order. The chart has a column for each.
 SCORE_BUCKETS = ("1", "2", "3", "4", "5")
+# What the forward-period tiles format from the report's `forward` block; _report_problem checks each.
+FORWARD_METRICS = ("gap_ratio", "gap_ci_low", "gap_ci_high", "spearman", "spearman_ci_low", "spearman_ci_high",
+                   "hit_rate_top10_daily", "big_move_base_rate", "top10_days", "hit_rate_top10_diff_ci_low",
+                   "hit_rate_top10_diff_ci_high")
 # The 24 hours' filings, both seeking on idx_filings_accepted_jd (keep the exact julianday(f.accepted_at)
 # expression); tests check the plans. The recent table sorts only that window's rows.
 RECENT_SQL = """
@@ -363,6 +367,42 @@ def _confidence_problem(by_confidence: object) -> str | None:
     return None
 
 
+def _headline_tiles(m: dict, random: tuple[str, str] | None = None) -> list[str]:
+    """Gap, rank correlation and top-10 hit rate tiles for the full report or its forward block, which share
+    keys. `random` is the shuffled-baseline note for the gap and the correlation tiles, when there is one.
+
+    Undefined metrics are null in the report (NaN in reports written before that) and show as n/a.
+    """
+    gap_note, rho_note = random or ("", "")
+    ci = fmt_metric(m.get("gap_ci_low"), ".2f"), fmt_metric(m.get("gap_ci_high"), ".2f")
+    if "n/a" not in ci:  # absent in older reports
+        gap_note = ", ".join(filter(None, (f"90% CI {ci[0]}-{ci[1]}x", gap_note)))
+    rho_ci = fmt_metric(m.get("spearman_ci_low"), ".2f"), fmt_metric(m.get("spearman_ci_high"), ".2f")
+    if "n/a" not in rho_ci:  # absent in reports written before the interval existed
+        rho_note = ", ".join(filter(None, (f"90% CI {rho_ci[0]} to {rho_ci[1]}", rho_note)))
+    return [
+        _tile("Top 10% / bottom 50%", fmt_metric(m.get("gap_ratio"), ".2f", "x"), gap_note),
+        _tile("Rank correlation", fmt_metric(m.get("spearman"), ".2f"), rho_note),
+        _tile("Top-10 daily picks > 3%", fmt_metric(m.get("hit_rate_top10_daily"), ".0%"), _top10_note(m)),
+    ]
+
+
+def _forward_section(report: dict) -> str:
+    """The live forward period as its own row of tiles: filings scored before their event day's close, the clean
+    test of whether Jev ranks news it can't have seen. Its size alone while it is too small to evaluate; nothing
+    for reports written before it was recorded."""
+    n = report.get("forward_n")
+    if not _is_number(n):
+        return ""
+    head = '<h3>Live forward period</h3><p class="muted">'
+    count = f"{n:,.0f} filing{'' if n == 1 else 's'} scored before their event day's close"
+    forward = report.get("forward")
+    if not forward:
+        return f"{head}{count} so far, too few to evaluate on their own yet.</p>"
+    return (f"{head}{count}, so the move each is judged on was still to come when Jev scored it. "
+            f'The cleaner test of the numbers above.</p><div class="tiles">{"".join(_headline_tiles(forward))}</div>')
+
+
 def _lift_diff_note(report: dict) -> str:
     """" Jev minus rule, 90% CI: +0.05 to +0.40." after the lifts, marked when it spans 0 so it reads as no clear edge
     either way; nothing when the interval is missing (older reports) or undefined."""
@@ -454,20 +494,10 @@ def build(conn: sqlite3.Connection, report: dict | None, now: datetime | None = 
     eval_html = ('<p class="muted">No evaluation yet. Run <code>tape backfill</code> '
                  'then <code>tape evaluate</code>.</p>')
     if report:
-        # Undefined metrics are null in the report (NaN in reports written before that) and show as n/a.
-        gap_note = f"random {fmt_metric(report.get('random_gap_ratio'), '.2f', 'x')}"
-        low, high = report.get("gap_ci_low"), report.get("gap_ci_high")  # absent in older reports
-        ci = fmt_metric(low, ".2f"), fmt_metric(high, ".2f")
-        if "n/a" not in ci:
-            gap_note = f"90% CI {ci[0]}-{ci[1]}x, {gap_note}"
-        tiles.append(_tile("Top 10% / bottom 50%", fmt_metric(report.get("gap_ratio"), ".2f", "x"), gap_note))
-        rho_note = f"random {fmt_metric(report.get('random_spearman'), '.2f')}"
-        rho_ci = fmt_metric(report.get("spearman_ci_low"), ".2f"), fmt_metric(report.get("spearman_ci_high"), ".2f")
-        if "n/a" not in rho_ci:  # absent in reports written before the interval existed
-            rho_note = f"90% CI {rho_ci[0]} to {rho_ci[1]}, {rho_note}"
-        tiles.append(_tile("Rank correlation", fmt_metric(report.get("spearman"), ".2f"), rho_note))
-        tiles.append(_tile("Top-10 daily picks > 3%", fmt_metric(report.get("hit_rate_top10_daily"), ".0%"),
-                           _top10_note(report)))
+        tiles.extend(_headline_tiles(report, (
+            f"random {fmt_metric(report.get('random_gap_ratio'), '.2f', 'x')}",
+            f"random {fmt_metric(report.get('random_spearman'), '.2f')}",
+        )))
         by_score = report["by_score"]
         # Same buckets and order as the chart; build() can be handed a report that never went through
         # _read_report, so the label is escaped like every other string from the report.
@@ -491,6 +521,7 @@ def build(conn: sqlite3.Connection, report: dict | None, now: datetime | None = 
             f'lift {fmt_metric(report.get("rule_lift"), ".2f", "x")}. '
             f'Jev at the same alert volume: lift {fmt_metric(report.get("jev_lift_same_budget"), ".2f", "x")}.'
             f'{_lift_diff_note(report)}</p>'
+            + _forward_section(report)
         )
 
     recent = _recent(conn, since)
@@ -593,6 +624,15 @@ def _report_problem(report: dict) -> str | None:
                                                                             *(f"{p}_{end}" for p in HIT_DIFF_KEYS
                                                                               for end in ("low", "high"))))):
                 return f"direction {k!r} needs numeric 'n' and 'mean_ar'"
+    if not (report.get("forward_n") is None or _is_number(report["forward_n"])):  # absent in older reports
+        return "'forward_n' not a number"
+    forward = report.get("forward")
+    if forward is not None:
+        if not isinstance(forward, dict):
+            return "'forward' not an object"
+        for key in FORWARD_METRICS:
+            if not (forward.get(key) is None or _is_number(forward[key])):
+                return f"forward {key!r} not a number"
     by_confidence = report.get("by_confidence")  # optional: older reports don't have it
     if by_confidence is not None:
         return _confidence_problem(by_confidence)

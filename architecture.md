@@ -46,7 +46,7 @@ Everything runs inside one Agent37 workspace. Plain Python does the repeatable w
 | Notifier | `tape/notify.py` | Sends briefs and the digest to Telegram | Agent37's Telegram integration, or the Bot API fallback |
 | Store | `tape/db.py` | Filings, scores, briefs, price outcomes and a log of each pipeline pass | A SQLite file in the workspace |
 | Evaluator | `tape/evaluate.py` | Pulls prices, computes next-day abnormal returns, compares score groups and baselines | Nightly scheduled job, plus a one-time backfill |
-| Dashboard | `tape/dashboard.py` | One page: today's scored filings, mean move by score and the score-vs-move correlation within each event type with its 90% interval, cost per day | Static HTML rebuilt nightly |
+| Dashboard | `tape/dashboard.py` | One page: today's scored filings, mean move by score and the score-vs-move correlation within each event type with its 90% interval, the live forward period on its own, cost per day | Static HTML rebuilt nightly |
 
 **Feed gaps.** The feed holds the latest 100 entries, so filings can scroll off between passes. A pass flags a full feed that shares nothing with the store, and a daily `tape backfill` reads EDGAR's daily index to pick up whatever was missed. A weekday with no index is reported rather than treated as a day with no filings, since the index may be late or refused; federal holidays, when EDGAR is closed, are left out of that count.
 
@@ -120,7 +120,7 @@ The test: do higher Jev materiality scores line up with bigger next-day stock mo
 
 Every interval is a percentile bootstrap over 1000 resamples. A resample on which the statistic is undefined (no rule flag drawn, no filing with the label, a side with one value) is dropped, and when more than 10% of them are, the interval is reported as n/a: the draws left are the ones that happened to contain the rare rows, so their spread would understate how unsure the number is.
 
-**Known weak spots.** Earnings releases are scheduled, so their moves are partly expected; the `surprise` question and a by-event-type breakdown address this. The breakdown lists every event type with 5+ filings but only gives its rank correlation from 20 filings up; below that it swings too much between samples to say anything about one kind of news. Jev may have seen some backfill-period news in training, so the live forward period (filings scored before prices exist) is the cleaner test and is reported separately.
+**Known weak spots.** Earnings releases are scheduled, so their moves are partly expected; the `surprise` question and a by-event-type breakdown address this. The breakdown lists every event type with 5+ filings but only gives its rank correlation from 20 filings up; below that it swings too much between samples to say anything about one kind of news. Jev may have seen some backfill-period news in training, so the live forward period is the cleaner test and is reported separately: a filing counts as forward when it was scored before its event day's close (1:00 pm on early-close days), before the move it is judged on could be known, and as backfill otherwise. A reroute keeps the original `scored_at`, so it doesn't move a filing between the two. `tape evaluate` always says how many forward filings there are and, from 20 of them, repeats the gap ratio, the Spearman (each with its 90% interval) and the top-10 hit rate against its base rate over just those; the forward gap uses the full sample's cap, so the two gaps are on one scale. The dashboard shows them as their own row of tiles.
 
 ## Stack and layout
 
