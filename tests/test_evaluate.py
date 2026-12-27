@@ -14,14 +14,17 @@ from tape.evaluate import (
     ET,
     MATERIAL_SCORE,
     MIN_CONFIDENCE_HALF,
+    MIN_DEFINED_DRAWS,
     MIN_GROUP,
     MIN_MATERIAL_HIT,
     MIN_OUTCOMES,
     UNPRICED_SQL,
     NotEnoughOutcomes,
     PricesUnavailable,
+    _percentile_ci,
     _row_spearman,
     bootstrap_gap_ci,
+    bootstrap_hit_diff_ci,
     bootstrap_lift_diff_ci,
     bootstrap_rate_diff_ci,
     bootstrap_spearman_ci,
@@ -728,6 +731,40 @@ def test_bootstrap_lift_diff_ci_is_nan_when_no_lift_is_defined():
     assert all(np.isnan(bootstrap_lift_diff_ci(df["materiality"], flat, rule_flag(df["items"]))))
     r = evaluate(df.assign(items="8.01"))
     assert _strict_loads(r.to_json())["lift_diff_ci_low"] is None
+
+
+def test_percentile_ci_needs_most_draws_defined():
+    values = np.linspace(0, 1, 1000)
+    assert _percentile_ci(values, 0.9) == pytest.approx(tuple(np.percentile(values, [5, 95])))
+    enough = values.copy()
+    assert MIN_DEFINED_DRAWS == 0.9
+    enough[:100] = np.nan  # exactly the minimum share still defined
+    assert all(np.isfinite(_percentile_ci(enough, 0.9)))
+    short = values.copy()
+    short[:101] = np.nan  # one draw fewer
+    assert all(np.isnan(_percentile_ci(short, 0.9)))
+    assert all(np.isnan(_percentile_ci(np.empty(0), 0.9)))
+
+
+def test_bootstrap_lift_diff_ci_is_nan_when_the_rule_rarely_flags():
+    # 2 flags in 200 rows: about 1 in 7 resamples draws neither, so the lift is undefined on more than 10% of
+    # draws and the rest are exactly the draws that contain a flag.
+    df = _frame(signal=1.0, n=200)
+    flag = pd.Series(False, index=df.index)
+    flag.iloc[[3, 117]] = True
+    assert all(np.isnan(bootstrap_lift_diff_ci(df["materiality"], df["abs_ar"], flag)))
+    r = evaluate(df.assign(items=np.where(flag, "2.02", "8.01")))
+    assert r.rule_flagged == 2
+    assert _strict_loads(r.to_json())["lift_diff_ci_low"] is None
+    assert "Jev minus rule: 90% CI n/a" in format_report(r)
+
+
+def test_bootstrap_hit_diff_ci_is_nan_when_a_label_is_rarely_called():
+    called = pd.Series([True] + [False] * 199)
+    hit = pd.Series(np.arange(200) % 2 == 0)
+    assert all(np.isnan(bootstrap_hit_diff_ci(called, hit)))
+    # Called on a third of rows, a resample almost never misses them all, so the interval stands.
+    assert all(np.isfinite(bootstrap_hit_diff_ci(pd.Series(np.arange(200) % 3 == 0), hit)))
 
 
 def test_evaluate_does_not_depend_on_row_order_when_scores_tie():
