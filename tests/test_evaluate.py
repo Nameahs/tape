@@ -1463,3 +1463,64 @@ def test_lift_diff_bootstrap_memory_scales_with_the_chunk(monkeypatch):
     whole = _peak_bytes(bootstrap_lift_diff_ci, *args)
     monkeypatch.setattr("tape.evaluate.BOOTSTRAP_CHUNK", 100)
     assert _peak_bytes(bootstrap_lift_diff_ci, *args) * 5 < whole
+
+
+def _event_frame(score: np.ndarray, move: np.ndarray, event: str = "mna") -> pd.DataFrame:
+    df = _frame(signal=1.0, n=len(score))
+    df["event"], df["materiality"], df["abs_ar"], df["abnormal_return"] = event, score, move, move
+    return df
+
+
+def test_event_spearman_interval_spans_0_when_score_and_move_are_unrelated():
+    rng = np.random.default_rng(11)
+    r = evaluate(_event_frame(rng.uniform(1, 5, 60), np.abs(rng.normal(0, 0.02, 60))))
+    v = r.by_event["mna"]
+    assert v["spearman_ci_low"] < 0 < v["spearman_ci_high"]
+    assert v["spearman_ci_low"] < v["spearman"] < v["spearman_ci_high"]
+
+
+def test_event_spearman_interval_clears_0_when_score_ranks_the_move_perfectly():
+    score = np.linspace(1, 5, 40)
+    r = evaluate(_event_frame(score, score / 100))
+    v = r.by_event["mna"]
+    assert v["spearman"] == pytest.approx(1.0)
+    assert 0 < v["spearman_ci_low"] <= v["spearman_ci_high"] <= 1
+
+
+def test_event_spearman_interval_matches_bootstrap_over_the_event_rows():
+    df = _frame(signal=1.0, n=200)
+    r = evaluate(df)
+    g = df.sort_values("accession_no", kind="stable")  # evaluate's row order, which fixes each resample's draws
+    g = g[g["event"] == "mna"]
+    assert (r.by_event["mna"]["spearman_ci_low"], r.by_event["mna"]["spearman_ci_high"]) == \
+        bootstrap_spearman_ci(g["materiality"], g["abs_ar"])
+
+
+def test_events_under_the_spearman_threshold_get_no_interval():
+    df = _frame(signal=1.0, n=200)
+    df["event"] = ["mna"] * 170 + ["restructuring"] * 10 + ["legal_regulatory"] * 20
+    r = evaluate(df)
+    assert np.isnan(r.by_event["restructuring"]["spearman_ci_low"])
+    assert np.isnan(r.by_event["restructuring"]["spearman_ci_high"])
+    assert np.isfinite(r.by_event["legal_regulatory"]["spearman_ci_low"])
+    data = _strict_loads(r.to_json())
+    assert data["by_event"]["restructuring"]["spearman_ci_low"] is None
+
+
+def test_format_report_prints_each_event_spearman_interval():
+    df = _frame(signal=1.0, n=200)
+    df["event"] = ["mna"] * 170 + ["restructuring"] * 10 + ["legal_regulatory"] * 20
+    r = evaluate(df)
+    r.by_event["mna"].update(spearman=0.31, spearman_ci_low=0.12, spearman_ci_high=0.48)
+    r.by_event["legal_regulatory"].update(spearman=0.2, spearman_ci_low=-0.15, spearman_ci_high=0.52)
+    lines = {line.split(":")[0].strip(): line for line in format_report(r).splitlines() if line.startswith("  ")}
+    assert "Spearman 0.31 (90% CI +0.12 to +0.48)  (n=170)" in lines["mna"]
+    assert "(90% CI -0.15 to +0.52, spans 0)" in lines["legal_regulatory"]
+    assert "Spearman n/a  (n=10)" in lines["restructuring"]
+
+
+def test_format_report_says_na_for_an_event_interval_no_resample_defined():
+    r = evaluate(_frame(signal=1.0, n=200))
+    r.by_event["mna"].update(spearman_ci_low=float("nan"), spearman_ci_high=float("nan"))
+    mna = next(line for line in format_report(r).splitlines() if line.startswith("  mna:"))
+    assert "(90% CI n/a)" in mna and "nan" not in mna
