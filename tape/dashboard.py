@@ -218,12 +218,25 @@ def _by_event_table(by_event: dict | None) -> str:
         return ""
     rows = "".join(
         f'<tr><td>{escape(ev)}</td><td class="num">{v["n"]:,}</td><td class="num">{v["mean_abs_ar"]:.2%}</td>'
-        f'<td class="num">{fmt_metric(v.get("spearman"), ".2f")}</td></tr>'
+        f'<td class="num">{fmt_metric(v.get("spearman"), ".2f")}</td><td class="num">{_event_ci(v)}</td></tr>'
         for ev, v in sorted(by_event.items(), key=lambda kv: (-kv[1]["n"], kv[0]))
     )
     return ('<h3>Within each event type</h3><div class="scroll"><table>'
             '<tr><th>Event</th><th class="num">Filings</th><th class="num">Mean |abnormal return|</th>'
-            '<th class="num">Rank correlation</th></tr>' + rows + "</table></div>")
+            '<th class="num">Rank correlation</th><th class="num">90% CI</th></tr>' + rows + "</table></div>"
+            '<p class="muted">A grey interval spans 0: on this many filings that event\'s correlation can\'t be told '
+            'from none.</p>')
+
+
+def _event_ci(v: dict) -> str:
+    """"+0.05 to +0.48", greyed when it spans 0; n/a in reports written before the interval and for events too small
+    to have a Spearman."""
+    low, high = v.get("spearman_ci_low"), v.get("spearman_ci_high")
+    if not (isinstance(low, (int, float)) and isinstance(high, (int, float)) and _is_number(low)
+            and _is_number(high) and math.isfinite(low) and math.isfinite(high)):
+        return "n/a"
+    text = f"{low:+.2f} to {high:+.2f}"
+    return f'<span class="muted">{text}</span>' if low <= 0 <= high else text
 
 
 # Rows in this order, any label a newer report adds after them.
@@ -563,7 +576,8 @@ def _report_problem(report: dict) -> str | None:
         for k, v in by_event.items():
             if not (isinstance(v, dict) and _is_number(v.get("n")) and _is_number(v.get("mean_abs_ar"))
                     and math.isfinite(v["mean_abs_ar"])
-                    and (v.get("spearman") is None or _is_number(v["spearman"]))):
+                    and all(v.get(key) is None or _is_number(v[key])
+                            for key in ("spearman", "spearman_ci_low", "spearman_ci_high"))):
                 return f"event {k!r} needs numeric 'n' and 'mean_abs_ar'"
     by_direction = report.get("by_direction")  # optional: older reports don't have it
     if by_direction is not None:

@@ -184,6 +184,8 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "by_event": [1]}, "'by_event' not an object"),
     ({**REPORT, "by_event": {"mna": {"n": 9}}}, "event 'mna'"),
     ({**REPORT, "by_event": {"mna": {"n": 9, "mean_abs_ar": 0.02, "spearman": "0.3"}}}, "event 'mna'"),
+    ({**REPORT, "by_event": {"mna": {"n": 9, "mean_abs_ar": 0.02, "spearman": 0.3, "spearman_ci_low": "0.1"}}},
+     "event 'mna'"),
     ({**REPORT, "by_direction": [1]}, "'by_direction' not an object"),
     ({**REPORT, "by_direction": {"good": {"n": 9}}}, "direction 'good'"),
     ({**REPORT, "by_direction": {"good": {"n": 9, "mean_ar": None}}}, "direction 'good'"),
@@ -683,3 +685,23 @@ def test_write_shows_confidence_table_from_a_report_on_disk(conn, tmp_path):
     path.write_text(json.dumps({**REPORT, "by_confidence": BY_CONFIDENCE}))
     html = write(conn, tmp_path / "dash.html", path).read_text()
     assert "confidence mean anything" in html and "No evaluation yet" not in html
+
+
+def test_build_shows_each_event_spearman_interval(conn):
+    by_event = {
+        "mna": {"n": 42, "mean_abs_ar": 0.0184, "spearman": 0.31, "spearman_ci_low": 0.08, "spearman_ci_high": 0.52},
+        "earnings": {"n": 30, "mean_abs_ar": 0.02, "spearman": 0.12, "spearman_ci_low": -0.2,
+                     "spearman_ci_high": 0.41},
+        "other": {"n": 12, "mean_abs_ar": 0.008, "spearman": None, "spearman_ci_low": None, "spearman_ci_high": None},
+    }
+    html = build(conn, {**REPORT, "by_event": by_event}, NOW)
+    row = lambda ev: html[html.index(f"<td>{ev}</td>"):].split("</tr>")[0]  # noqa: E731
+    assert "+0.08 to +0.52" in row("mna") and "muted" not in row("mna")
+    assert '<span class="muted">-0.20 to +0.41</span>' in row("earnings")
+    assert row("other").count("n/a") == 2
+
+
+def test_build_shows_na_interval_for_events_in_older_reports(conn):
+    html = build(conn, {**REPORT, "by_event": BY_EVENT}, NOW)
+    mna_row = html[html.index("<td>mna</td>"):].split("</tr>")[0]
+    assert "0.31" in mna_row and mna_row.endswith('<td class="num">n/a</td>')
