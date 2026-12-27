@@ -630,14 +630,7 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
     lift_low, lift_high = bootstrap_lift_diff_ci(score, move, flag, seed=seed)
     rho_low, rho_high = bootstrap_spearman_ci(score, raw_move, seed=seed)
 
-    by_event = {
-        ev: {
-            "n": int(len(g)),
-            "mean_abs_ar": float(move.loc[g.index].mean()),
-            "spearman": spearman(g["materiality"], g["abs_ar"]) if len(g) >= MIN_EVENT_SPEARMAN else float("nan"),
-        }
-        for ev, g in df.groupby("event") if len(g) >= MIN_GROUP
-    }
+    by_event = {ev: _event_entry(g, move, seed) for ev, g in df.groupby("event") if len(g) >= MIN_GROUP}
     by_direction = _by_direction(df["direction"], df["abnormal_return"], df["materiality"], cap, seed)
     by_confidence = _by_confidence(df, move, seed)
 
@@ -674,6 +667,18 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
         by_direction=by_direction,
         by_confidence=by_confidence,
     )
+
+
+def _event_entry(g: pd.DataFrame, move: pd.Series, seed: int) -> dict[str, float]:
+    """One event type's row of `by_event`. The Spearman and its interval are left NaN under MIN_EVENT_SPEARMAN
+    filings: at that size a rank correlation is mostly noise, and so is the spread of its resamples."""
+    entry = {"n": int(len(g)), "mean_abs_ar": float(move.loc[g.index].mean()),
+             "spearman": float("nan"), "spearman_ci_low": float("nan"), "spearman_ci_high": float("nan")}
+    if len(g) >= MIN_EVENT_SPEARMAN:
+        entry["spearman"] = spearman(g["materiality"], g["abs_ar"])
+        entry["spearman_ci_low"], entry["spearman_ci_high"] = bootstrap_spearman_ci(
+            g["materiality"], g["abs_ar"], seed=seed)
+    return entry
 
 
 def _by_direction(direction: pd.Series, ar: pd.Series, materiality: pd.Series,
@@ -824,9 +829,21 @@ def _by_event_lines(by_event: dict[str, dict[str, float]]) -> list[str]:
         return []
     events = sorted(by_event.items(), key=lambda kv: (-kv[1]["n"], kv[0]))
     return ["", f"By event ({MIN_GROUP}+ filings; Spearman for {MIN_EVENT_SPEARMAN}+)", *(
-        f"  {ev}: {v['mean_abs_ar']:.2%} mean move, Spearman {fmt_metric(v['spearman'], '.2f')}  (n={v['n']})"
+        f"  {ev}: {v['mean_abs_ar']:.2%} mean move, Spearman {fmt_metric(v['spearman'], '.2f')}"
+        f"{_event_ci_text(v)}  (n={v['n']})"
         for ev, v in events
     )]
+
+
+def _event_ci_text(v: dict[str, float]) -> str:
+    """" (90% CI +0.05 to +0.48)" after an event's Spearman, flagged when it spans 0 so the event Jev seems to rank
+    best doesn't read as one it ranks at all; nothing when the event has no Spearman to bracket."""
+    if not math.isfinite(v["spearman"]):
+        return ""
+    low, high = v.get("spearman_ci_low"), v.get("spearman_ci_high")
+    if low is None or high is None or not (math.isfinite(low) and math.isfinite(high)):
+        return " (90% CI n/a)"
+    return f" (90% CI {low:+.2f} to {high:+.2f}{', spans 0' if low <= 0 <= high else ''})"
 
 
 def _by_direction_lines(by_direction: dict[str, dict[str, float]]) -> list[str]:
