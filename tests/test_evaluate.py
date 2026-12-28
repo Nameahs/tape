@@ -849,7 +849,7 @@ def test_format_report_lists_events_by_filing_count():
     df["event"] = ["mna"] * 120 + ["earnings_guidance"] * 76 + ["other"] * 4
     r = evaluate(df)
     lines = format_report(r).splitlines()
-    start = lines.index("By event (5+ filings; Spearman for 20+)")
+    start = lines.index("By event (5+ filings; Spearman for 20+; CIs 90% family-wise over 2 events)")
     block = lines[start + 1:start + 3]
     assert block[0].startswith("  mna: ") and block[0].endswith("(n=120)")
     assert block[1].startswith("  earnings_guidance: ") and block[1].endswith("(n=76)")
@@ -1534,8 +1534,53 @@ def test_event_spearman_interval_matches_bootstrap_over_the_event_rows():
     r = evaluate(df)
     g = df.sort_values("accession_no", kind="stable")  # evaluate's row order, which fixes each resample's draws
     g = g[g["event"] == "mna"]
+    assert r.event_spearman_k == 3  # mna, earnings_guidance and other all clear MIN_EVENT_SPEARMAN
+    assert r.event_ci_level == pytest.approx(1 - 0.10 / 3)
+    assert (r.by_event["mna"]["spearman_ci_low"], r.by_event["mna"]["spearman_ci_high"]) == \
+        bootstrap_spearman_ci(g["materiality"], g["abs_ar"], level=r.event_ci_level)
+
+
+def test_a_single_ranked_event_keeps_the_plain_90_interval():
+    df = _frame(signal=1.0, n=200)
+    df["event"] = ["mna"] * 190 + ["restructuring"] * 10  # restructuring is under MIN_EVENT_SPEARMAN
+    r = evaluate(df)
+    assert r.event_spearman_k == 1 and r.event_ci_level == pytest.approx(0.90)
+    g = df.sort_values("accession_no", kind="stable")
+    g = g[g["event"] == "mna"]
     assert (r.by_event["mna"]["spearman_ci_low"], r.by_event["mna"]["spearman_ci_high"]) == \
         bootstrap_spearman_ci(g["materiality"], g["abs_ar"])
+    assert "By event (5+ filings; Spearman for 20+)" in format_report(r).splitlines()
+    assert "mna: " in format_report(r) and "(90% CI +" in format_report(r)
+
+
+def test_more_ranked_events_widen_each_event_interval():
+    df = _frame(signal=1.0, n=400)
+    df["event"] = ["mna"] * 200 + ["earnings_guidance"] * 200
+    two = evaluate(df).by_event["mna"]
+    df["event"] = ["mna"] * 200 + [f"e{i % 8}" for i in range(200)]  # 25 filings each: nine ranked events
+    nine = evaluate(df)
+    assert nine.event_spearman_k == 9
+    wide = nine.by_event["mna"]
+    assert wide["spearman_ci_low"] < two["spearman_ci_low"] and wide["spearman_ci_high"] > two["spearman_ci_high"]
+
+
+def test_a_perfectly_ranked_event_still_clears_0_family_wise():
+    df = _frame(signal=1.0, n=400)
+    df["event"] = ["mna"] * 50 + [f"e{i % 7}" for i in range(350)]  # eight ranked events
+    mna = df["event"] == "mna"
+    df.loc[mna, "abs_ar"] = df.loc[mna, "materiality"] / 100  # move rises exactly with the score
+    r = evaluate(df)
+    assert r.event_spearman_k == 8
+    assert r.by_event["mna"]["spearman"] == pytest.approx(1.0)
+    assert r.by_event["mna"]["spearman_ci_low"] > 0
+
+
+def test_no_ranked_event_leaves_the_family_level_undefined():
+    df = _frame(signal=1.0, n=200)
+    df["event"] = [f"e{i % 20}" for i in range(200)]  # 10 filings each: listed, none ranked
+    r = evaluate(df)
+    assert r.event_spearman_k == 0 and np.isnan(r.event_ci_level)
+    assert _strict_loads(r.to_json())["event_ci_level"] is None
 
 
 def test_events_under_the_spearman_threshold_get_no_interval():
@@ -1556,8 +1601,8 @@ def test_format_report_prints_each_event_spearman_interval():
     r.by_event["mna"].update(spearman=0.31, spearman_ci_low=0.12, spearman_ci_high=0.48)
     r.by_event["legal_regulatory"].update(spearman=0.2, spearman_ci_low=-0.15, spearman_ci_high=0.52)
     lines = {line.split(":")[0].strip(): line for line in format_report(r).splitlines() if line.startswith("  ")}
-    assert "Spearman 0.31 (90% CI +0.12 to +0.48)  (n=170)" in lines["mna"]
-    assert "(90% CI -0.15 to +0.52, spans 0)" in lines["legal_regulatory"]
+    assert "Spearman 0.31 (CI +0.12 to +0.48)  (n=170)" in lines["mna"]
+    assert "(CI -0.15 to +0.52, spans 0)" in lines["legal_regulatory"]
     assert "Spearman n/a  (n=10)" in lines["restructuring"]
 
 
@@ -1565,7 +1610,7 @@ def test_format_report_says_na_for_an_event_interval_no_resample_defined():
     r = evaluate(_frame(signal=1.0, n=200))
     r.by_event["mna"].update(spearman_ci_low=float("nan"), spearman_ci_high=float("nan"))
     mna = next(line for line in format_report(r).splitlines() if line.startswith("  mna:"))
-    assert "(90% CI n/a)" in mna and "nan" not in mna
+    assert "(CI n/a)" in mna and "nan" not in mna
 
 
 @pytest.mark.parametrize(
