@@ -103,7 +103,7 @@ The test: do higher Jev materiality scores line up with bigger next-day stock mo
 
 **Baselines Jev has to beat.**
 
-- **Random:** shuffled scores. Shows what no skill looks like.
+- **Random:** shuffled scores, 200 times. Shows what no skill looks like, and the one-sided permutation p-value next to it (share of shuffles that match or beat Jev) says how unusual the gap and Spearman are at this sample size.
 - **Item-code rule:** flag any 8-K with items 1.01 (major agreement), 2.01 (acquisition), 2.02 (earnings) or 5.02 (executive change). This is what a programmer would write without any AI, so beating it is the real proof.
 
 **Metrics.**

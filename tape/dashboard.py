@@ -393,6 +393,12 @@ def _headline_tiles(m: dict, random: tuple[str, str] | None = None) -> list[str]
     ]
 
 
+def _p_note(p: float | None) -> str:
+    """", p=0.030" after a shuffled-baseline note; nothing when the p-value is undefined or, in reports written
+    before it was recorded, absent."""
+    return f", p={p:.3f}" if p is not None and math.isfinite(p) else ""
+
+
 def _forward_section(report: dict) -> str:
     """The live forward period as its own row of tiles: filings scored before their event day's close, the clean
     test of whether Jev ranks news it can't have seen. Its size alone while it is too small to evaluate; nothing
@@ -501,8 +507,8 @@ def build(conn: sqlite3.Connection, report: dict | None, now: datetime | None = 
                  'then <code>tape evaluate</code>.</p>')
     if report:
         tiles.extend(_headline_tiles(report, (
-            f"random {fmt_metric(report.get('random_gap_ratio'), '.2f', 'x')}",
-            f"random {fmt_metric(report.get('random_spearman'), '.2f')}",
+            f"random {fmt_metric(report.get('random_gap_ratio'), '.2f', 'x')}{_p_note(report.get('random_gap_p'))}",
+            f"random {fmt_metric(report.get('random_spearman'), '.2f')}{_p_note(report.get('random_spearman_p'))}",
         )))
         by_score = report["by_score"]
         # Same buckets and order as the chart; build() can be handed a report that never went through
@@ -591,6 +597,7 @@ def _report_problem(report: dict) -> str | None:
     # Optional: undefined metrics are null, and some are absent in older reports. Every top-level metric
     # build() formats belongs here, or a bad value reaches fmt_metric and takes down the whole page.
     for key in ("gap_ratio", "gap_ci_low", "gap_ci_high", "random_gap_ratio", "spearman", "random_spearman",
+                "random_gap_p", "random_spearman_p",
                 "spearman_ci_low", "spearman_ci_high", "rule_lift", "jev_lift_same_budget",
                 "lift_diff_ci_low", "lift_diff_ci_high", "hit_rate_top10_daily", "big_move_base_rate", "top10_days",
                 "hit_rate_top10_diff_ci_low", "hit_rate_top10_diff_ci_high", "event_spearman_k", "event_ci_level"):
