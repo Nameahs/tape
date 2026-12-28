@@ -297,6 +297,22 @@ def load_frame(conn: sqlite3.Connection) -> pd.DataFrame:
     return df
 
 
+def fold_same_day(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+    """One row per (ticker, event_day), and how many filings were folded into another one that day.
+
+    The outcome is the ticker's move on the event day, so two 8-Ks one company filed that day (an earnings release
+    and a separate officer change, say) carry the same abnormal return: one draw, not two. Left in, they weigh a busy
+    filer more, narrow every bootstrap interval and can credit one move to a high and a low score at once. The row
+    kept is the most material one, what a reader going down Jev's ranking would have opened first, with its own
+    event, direction and confidences; ties go to the lower accession number so the choice doesn't depend on row order.
+    """
+    if df.empty:
+        return df, 0
+    ranked = df.sort_values(["materiality", "accession_no"], ascending=[False, True], kind="stable")
+    kept = ranked.drop_duplicates(["ticker", "event_day"], keep="first")
+    return kept.sort_index(), len(df) - len(kept)
+
+
 def spearman(x: pd.Series, y: pd.Series) -> float:
     """Rank correlation, or NaN when it is undefined.
 

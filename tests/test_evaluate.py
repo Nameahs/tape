@@ -34,6 +34,7 @@ from tape.evaluate import (
     compute_outcomes,
     evaluate,
     event_day,
+    fold_same_day,
     format_report,
     is_forward,
     load_frame,
@@ -1719,3 +1720,49 @@ def test_forward_block_has_a_top10_rate_on_busy_forward_days():
 def test_a_frame_without_scored_at_is_all_backfill():
     r = evaluate(_frame(signal=2.0))
     assert r.forward_n == 0 and r.forward == {}
+
+
+def _day_rows(rows):
+    """A small frame from (accession_no, ticker, event_day, materiality, event) tuples."""
+    return pd.DataFrame(rows, columns=["accession_no", "ticker", "event_day", "materiality", "event"]).assign(
+        abs_ar=0.03, abnormal_return=0.03)
+
+
+def test_fold_same_day_keeps_the_most_material_filing_of_a_company_day():
+    df = _day_rows([("a1", "ABC", "2026-10-06", 2.0, "routine_governance"),
+                    ("a2", "ABC", "2026-10-06", 4.5, "earnings_guidance"),
+                    ("a3", "ABC", "2026-10-06", 3.0, "leadership_change")])
+    kept, folded = fold_same_day(df)
+    assert folded == 2
+    assert kept[["accession_no", "materiality", "event"]].values.tolist() == [["a2", 4.5, "earnings_guidance"]]
+
+
+def test_fold_same_day_keeps_other_days_and_other_tickers():
+    df = _day_rows([("a1", "ABC", "2026-10-06", 2.0, "other"), ("a2", "ABC", "2026-10-07", 2.0, "other"),
+                    ("a3", "XYZ", "2026-10-06", 2.0, "other")])
+    kept, folded = fold_same_day(df)
+    assert folded == 0 and sorted(kept["accession_no"]) == ["a1", "a2", "a3"]
+
+
+def test_fold_same_day_breaks_score_ties_by_accession_whatever_the_row_order():
+    rows = [("a2", "ABC", "2026-10-06", 3.0, "mna"), ("a1", "ABC", "2026-10-06", 3.0, "other"),
+            ("a3", "ABC", "2026-10-06", 1.0, "other")]
+    for order in (rows, rows[::-1], [rows[1], rows[2], rows[0]]):
+        kept, folded = fold_same_day(_day_rows(order))
+        assert folded == 2 and kept["accession_no"].tolist() == ["a1"]
+
+
+def test_fold_same_day_on_an_empty_frame():
+    kept, folded = fold_same_day(_day_rows([]))
+    assert kept.empty and folded == 0
+
+
+def test_folded_frame_evaluates_one_row_per_company_day():
+    df = _frame(signal=2.0)
+    df["ticker"] = [f"T{i}" for i in range(len(df))]
+    dup = df.iloc[:30].copy()  # a second, less material filing for 30 of the company-days
+    dup["accession_no"] = [f"b{i}" for i in range(30)]
+    dup["materiality"] = dup["materiality"] - 0.5
+    kept, folded = fold_same_day(pd.concat([df, dup], ignore_index=True))
+    assert folded == 30
+    assert evaluate(kept).n == len(df)

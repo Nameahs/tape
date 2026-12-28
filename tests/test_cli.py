@@ -973,7 +973,7 @@ def test_dashboard_out_under_a_file_fails_cleanly(tmp_path, monkeypatch, capsys)
 def _seed_outcomes(path, n=25):
     conn = db.connect(path)
     for i in range(n):
-        f = make_filing(100 + i)
+        f = make_filing(100 + i, ticker=f"T{i}")  # one filing per company-day, so none fold together
         db.upsert_filing(conn, f)
         db.upsert_score(conn, make_score(f.accession_no, 1.0 + i % 5))
         ar = 0.01 * (1 + i % 5)
