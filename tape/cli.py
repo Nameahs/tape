@@ -490,6 +490,7 @@ def cmd_evaluate(args, settings, conn) -> int:
         YFinancePrices,
         compute_outcomes,
         evaluate,
+        fold_same_day,
         format_report,
         load_frame,
         not_priced,
@@ -515,8 +516,10 @@ def cmd_evaluate(args, settings, conn) -> int:
             for day, waiting in sorted(missing.items()):
                 print(f"no market close for {day} ({waiting} {'filing' if waiting == 1 else 'filings'} waiting); "
                       "if NYSE was closed that day, add it to NYSE_UNSCHEDULED_CLOSURES")
+    # The outcome is a company's move on a day, so the sample is company-days rather than filings.
+    frame, folded = fold_same_day(load_frame(conn))
     try:
-        report = evaluate(load_frame(conn))
+        report = evaluate(frame)
     except NotEnoughOutcomes as e:
         # Normal for the first weeks after deploy. Exit 0 so `tape evaluate && tape dashboard` still
         # refreshes the dashboard, and leave any earlier report in place rather than overwrite it.
@@ -524,6 +527,7 @@ def cmd_evaluate(args, settings, conn) -> int:
         return 0
     # Filings that never got an outcome aren't in the metrics; say how many so a skewed sample shows.
     report.unpriced, report.no_ticker = not_priced(conn)
+    report.same_day_folded = folded
     print(format_report(report))
     try:
         write_atomic(Path(args.out), report.to_json())

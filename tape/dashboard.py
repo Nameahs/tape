@@ -449,8 +449,13 @@ def _top10_diff_ci(report: dict) -> str:
 
 
 def _coverage_note(report: dict) -> str:
-    """How many scored filings the evaluation left out for lack of prices; empty in older reports."""
+    """How many filings were folded into another of the same company-day, and how many scored filings the
+    evaluation left out for lack of prices; empty in older reports."""
     parts = []
+    folded = report.get("same_day_folded")
+    if isinstance(folded, (int, float)) and _is_number(folded) and folded > 0:
+        parts.append(f"{folded:,.0f} same-day filing{'s' if folded != 1 else ''} folded into the company's most "
+                     "material one")
     unpriced, no_ticker = report.get("unpriced"), report.get("no_ticker")
     if isinstance(unpriced, (int, float)) and _is_number(unpriced) and unpriced > 0:
         parts.append(f"{unpriced:,.0f} scored filing{'s' if unpriced != 1 else ''} not priced")

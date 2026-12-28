@@ -297,6 +297,22 @@ def load_frame(conn: sqlite3.Connection) -> pd.DataFrame:
     return df
 
 
+def fold_same_day(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+    """One row per (ticker, event_day), and how many filings were folded into another one that day.
+
+    The outcome is the ticker's move on the event day, so two 8-Ks one company filed that day (an earnings release
+    and a separate officer change, say) carry the same abnormal return: one draw, not two. Left in, they weigh a busy
+    filer more, narrow every bootstrap interval and can credit one move to a high and a low score at once. The row
+    kept is the most material one, what a reader going down Jev's ranking would have opened first, with its own
+    event, direction and confidences; ties go to the lower accession number so the choice doesn't depend on row order.
+    """
+    if df.empty:
+        return df, 0
+    ranked = df.sort_values(["materiality", "accession_no"], ascending=[False, True], kind="stable")
+    kept = ranked.drop_duplicates(["ticker", "event_day"], keep="first")
+    return kept.sort_index(), len(df) - len(kept)
+
+
 def spearman(x: pd.Series, y: pd.Series) -> float:
     """Rank correlation, or NaN when it is undefined.
 
@@ -378,6 +394,9 @@ class Report:
     # ticker. Left out of every metric above, so a large share means they describe a skewed subset.
     unpriced: int = 0
     no_ticker: int = 0
+    # Filings folded into a more material filing of the same company on the same event day (see fold_same_day),
+    # so n counts company-days. 0 in reports written before the fold existed.
+    same_day_folded: int = 0
     # Signed next-day move by Jev's direction label (MIN_GROUP+ filings): n, mean_ar (abnormal return clipped to
     # +/- abs_ar_cap), and hit_rate, the share that moved the way the label says (None for mixed and neutral).
     # material_n and material_hit_rate are the same over filings scored MATERIAL_SCORE or higher; the hit rate is
@@ -1098,6 +1117,9 @@ def _diff_ci_text(low: float | None, high: float | None, spec: str) -> str:
 
 def _coverage_text(r: Report) -> str:
     parts = []
+    if r.same_day_folded:
+        parts.append(f"{r.same_day_folded:,} same-day filing{'s' if r.same_day_folded != 1 else ''}"
+                     " folded into the company's most material one")
     if r.unpriced:
         parts.append(f"{r.unpriced:,} scored filing{'s' if r.unpriced != 1 else ''} not priced")
     if r.no_ticker:

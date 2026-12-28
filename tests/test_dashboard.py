@@ -601,7 +601,14 @@ def test_build_says_how_many_scored_filings_were_never_priced(conn):
     assert "(1 scored filing not priced)." in build(conn, {**REPORT, "unpriced": 1, "no_ticker": 0}, NOW)
 
 
-@pytest.mark.parametrize("extra", [{}, {"unpriced": 0, "no_ticker": 0}, {"unpriced": None, "no_ticker": "x"}])
+def test_build_says_how_many_same_day_filings_were_folded(conn):
+    html = build(conn, {**REPORT, "same_day_folded": 4, "unpriced": 2, "no_ticker": 0}, NOW)
+    assert ("filings with next-day prices (4 same-day filings folded into the company's most material one, "
+            "2 scored filings not priced).") in html
+
+
+@pytest.mark.parametrize("extra", [{}, {"unpriced": 0, "no_ticker": 0}, {"unpriced": None, "no_ticker": "x"},
+                                   {"same_day_folded": 0}, {"same_day_folded": "x"}])
 def test_build_leaves_out_coverage_note_without_counts(extra, conn):
     # Reports written before the counts existed, a fully priced sample, and hand-edited junk.
     assert f"{REPORT['n']:,} filings with next-day prices. " in build(conn, {**REPORT, **extra}, NOW)
