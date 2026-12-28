@@ -70,6 +70,10 @@ MIN_CONFIDENCE_HALF = MIN_OUTCOMES
 BOOTSTRAP_CHUNK = 100
 # Share of bootstrap draws on which a statistic must be defined for its interval to be reported (see _percentile_ci).
 MIN_DEFINED_DRAWS = 0.9
+# Chance, summed over every event type with a Spearman, that any one event's interval clears 0 when Jev has no skill
+# on any of them. Each event's interval is widened to 1 - EVENT_FAMILY_ALPHA / k (Bonferroni over the k events), so
+# with eight events the one that clears 0 isn't a coin flip on noise the way eight plain 90% intervals would be.
+EVENT_FAMILY_ALPHA = 0.10
 
 
 # Scored filings with a ticker and no outcome, accepted at or after an instant. Unpriceable filings
@@ -377,6 +381,11 @@ class Report:
     # A key is absent when either half would have fewer than MIN_CONFIDENCE_HALF filings (scores stored before
     # confidence was recorded have none).
     by_confidence: dict[str, dict] = field(default_factory=dict)
+    # How many by_event entries have a Spearman (k) and the confidence level each of their intervals is drawn at,
+    # 1 - EVENT_FAMILY_ALPHA / k, so that together they miss 0 by chance about EVENT_FAMILY_ALPHA of the time.
+    # 0 and NaN when no event has a Spearman (and in reports written before it existed, whose intervals are 90%).
+    event_spearman_k: int = 0
+    event_ci_level: float = float("nan")
     # The live forward period: filings scored before their event day's close (see is_forward), the ones Jev can't
     # have seen the outcome of in training. forward_n counts them whatever their number; `forward` repeats the
     # headline metrics over just them (n, gap_ratio and gap_ci_low/high, spearman and spearman_ci_low/high,
@@ -645,7 +654,7 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
     lift_low, lift_high = bootstrap_lift_diff_ci(score, move, flag, seed=seed)
     rho_low, rho_high = bootstrap_spearman_ci(score, raw_move, seed=seed)
 
-    by_event = {ev: _event_entry(g, move, seed) for ev, g in df.groupby("event") if len(g) >= MIN_GROUP}
+    by_event, event_k, event_level = _by_event(df, move, seed)
     by_direction = _by_direction(df["direction"], df["abnormal_return"], df["materiality"], cap, seed)
     by_confidence = _by_confidence(df, move, seed)
     # Frames built by hand (and stores read before scored_at was loaded) have no forward column: all backfill.
@@ -683,6 +692,8 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
         capped=capped,
         by_direction=by_direction,
         by_confidence=by_confidence,
+        event_spearman_k=event_k,
+        event_ci_level=event_level,
         forward_n=int(forward.sum()),
         forward=_forward_block(df[forward], move, seed),
     )
@@ -740,15 +751,33 @@ def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int) -> dict[str, f
     }
 
 
-def _event_entry(g: pd.DataFrame, move: pd.Series, seed: int) -> dict[str, float]:
-    """One event type's row of `by_event`. The Spearman and its interval are left NaN under MIN_EVENT_SPEARMAN
-    filings: at that size a rank correlation is mostly noise, and so is the spread of its resamples."""
+def _by_event(df: pd.DataFrame, move: pd.Series, seed: int) -> tuple[dict[str, dict[str, float]], int, float]:
+    """`by_event`, the number k of its events with a Spearman, and the level their intervals are drawn at.
+
+    Each interval is a family-wise one: at 1 - EVENT_FAMILY_ALPHA / k rather than a plain 90%, so reading the one
+    event whose interval clears 0 out of eight isn't acting on noise more than about one time in ten. With a single
+    event that is the plain 90% interval.
+    """
+    by_event = {ev: _event_entry(g, move) for ev, g in df.groupby("event") if len(g) >= MIN_GROUP}
+    ranked = [ev for ev, v in by_event.items() if math.isfinite(v["spearman"])]
+    if not ranked:
+        return by_event, 0, float("nan")
+    level = 1 - EVENT_FAMILY_ALPHA / len(ranked)
+    for ev in ranked:
+        g = df[df["event"] == ev]
+        by_event[ev]["spearman_ci_low"], by_event[ev]["spearman_ci_high"] = bootstrap_spearman_ci(
+            g["materiality"], g["abs_ar"], level=level, seed=seed)
+    return by_event, len(ranked), level
+
+
+def _event_entry(g: pd.DataFrame, move: pd.Series) -> dict[str, float]:
+    """One event type's row of `by_event`, its interval still NaN (see _by_event). The Spearman is left NaN under
+    MIN_EVENT_SPEARMAN filings: at that size a rank correlation is mostly noise, and so is the spread of its
+    resamples."""
     entry = {"n": int(len(g)), "mean_abs_ar": float(move.loc[g.index].mean()),
              "spearman": float("nan"), "spearman_ci_low": float("nan"), "spearman_ci_high": float("nan")}
     if len(g) >= MIN_EVENT_SPEARMAN:
         entry["spearman"] = spearman(g["materiality"], g["abs_ar"])
-        entry["spearman_ci_low"], entry["spearman_ci_high"] = bootstrap_spearman_ci(
-            g["materiality"], g["abs_ar"], seed=seed)
     return entry
 
 
@@ -873,7 +902,7 @@ def format_report(r: Report) -> str:
         "",
         "Mean |abnormal return| by materiality score",
         *(f"  {k}: {v['mean_abs_ar']:.2%}  (n={v['n']})" for k, v in sorted(r.by_score.items())),
-        *_by_event_lines(r.by_event),
+        *_by_event_lines(r.by_event, r.event_spearman_k),
         *_by_direction_lines(r.by_direction),
         *_by_confidence_lines(r.by_confidence),
         "",
@@ -923,29 +952,32 @@ def _interval_text(low: float | None, high: float | None, spec: str) -> str:
     return f"90% CI {low:{spec}} to {high:{spec}}"
 
 
-def _by_event_lines(by_event: dict[str, dict[str, float]]) -> list[str]:
+def _by_event_lines(by_event: dict[str, dict[str, float]], k: int = 0) -> list[str]:
     """Rank correlation within each event type, biggest groups first. The overall Spearman mixes
-    kinds of news with very different typical moves; this says whether Jev ranks within one.
+    kinds of news with very different typical moves; this says whether Jev ranks within one. With more than one
+    ranked event the intervals are family-wise over the k of them (see _by_event), and the header says so.
     """
     if not by_event:
         return []
     events = sorted(by_event.items(), key=lambda kv: (-kv[1]["n"], kv[0]))
-    return ["", f"By event ({MIN_GROUP}+ filings; Spearman for {MIN_EVENT_SPEARMAN}+)", *(
+    family = f"; CIs 90% family-wise over {k} events" if k > 1 else ""
+    label = "CI" if k > 1 else "90% CI"
+    return ["", f"By event ({MIN_GROUP}+ filings; Spearman for {MIN_EVENT_SPEARMAN}+{family})", *(
         f"  {ev}: {v['mean_abs_ar']:.2%} mean move, Spearman {fmt_metric(v['spearman'], '.2f')}"
-        f"{_event_ci_text(v)}  (n={v['n']})"
+        f"{_event_ci_text(v, label)}  (n={v['n']})"
         for ev, v in events
     )]
 
 
-def _event_ci_text(v: dict[str, float]) -> str:
+def _event_ci_text(v: dict[str, float], label: str = "90% CI") -> str:
     """" (90% CI +0.05 to +0.48)" after an event's Spearman, flagged when it spans 0 so the event Jev seems to rank
     best doesn't read as one it ranks at all; nothing when the event has no Spearman to bracket."""
     if not math.isfinite(v["spearman"]):
         return ""
     low, high = v.get("spearman_ci_low"), v.get("spearman_ci_high")
     if low is None or high is None or not (math.isfinite(low) and math.isfinite(high)):
-        return " (90% CI n/a)"
-    return f" (90% CI {low:+.2f} to {high:+.2f}{', spans 0' if low <= 0 <= high else ''})"
+        return f" ({label} n/a)"
+    return f" ({label} {low:+.2f} to {high:+.2f}{', spans 0' if low <= 0 <= high else ''})"
 
 
 def _by_direction_lines(by_direction: dict[str, dict[str, float]]) -> list[str]:

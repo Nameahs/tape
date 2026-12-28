@@ -181,6 +181,8 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "lift_diff_ci_high": [0.4]}, "'lift_diff_ci_high' not a number"),
     ({**REPORT, "spearman_ci_low": "0.05"}, "'spearman_ci_low' not a number"),
     ({**REPORT, "spearman_ci_high": True}, "'spearman_ci_high' not a number"),
+    ({**REPORT, "event_spearman_k": "3"}, "'event_spearman_k' not a number"),
+    ({**REPORT, "event_ci_level": [0.97]}, "'event_ci_level' not a number"),
     ({**REPORT, "by_event": [1]}, "'by_event' not an object"),
     ({**REPORT, "by_event": {"mna": {"n": 9}}}, "event 'mna'"),
     ({**REPORT, "by_event": {"mna": {"n": 9, "mean_abs_ar": 0.02, "spearman": "0.3"}}}, "event 'mna'"),
@@ -702,6 +704,27 @@ def test_build_shows_each_event_spearman_interval(conn):
     assert "+0.08 to +0.52" in row("mna") and "muted" not in row("mna")
     assert '<span class="muted">-0.20 to +0.41</span>' in row("earnings")
     assert row("other").count("n/a") == 2
+
+
+def test_build_labels_event_intervals_family_wise(conn):
+    html = build(conn, {**REPORT, "by_event": BY_EVENT, "event_spearman_k": 8, "event_ci_level": 0.9875}, NOW)
+    assert '<th class="num">90% family-wise CI over 8 events</th>' in html
+    assert "across all 8 events" in html
+
+
+@pytest.mark.parametrize("extra", [{}, {"event_spearman_k": 1, "event_ci_level": 0.9},
+                                   {"event_spearman_k": 0, "event_ci_level": None}])
+def test_build_keeps_the_plain_90_heading_for_older_and_single_event_reports(extra, conn):
+    html = build(conn, {**REPORT, "by_event": BY_EVENT, **extra}, NOW)
+    assert '<th class="num">90% CI</th>' in html
+    assert "family-wise" not in html
+
+
+def test_build_labels_a_real_reports_event_intervals(conn):
+    df = _frame(signal=1.0, n=200)
+    df["event"] = ["mna"] * 100 + ["earnings_guidance"] * 100
+    report = json.loads(evaluate(df).to_json())
+    assert "90% family-wise CI over 2 events" in build(conn, report, NOW)
 
 
 def test_build_shows_na_interval_for_events_in_older_reports(conn):

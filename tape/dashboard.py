@@ -216,10 +216,16 @@ def _daily_table(daily: list[Day]) -> str:
             '</table></div></details>')
 
 
-def _by_event_table(by_event: dict | None) -> str:
-    """Score-vs-move within each event type. Absent from reports written before it existed."""
+def _by_event_table(by_event: dict | None, k: object = None) -> str:
+    """Score-vs-move within each event type. Absent from reports written before it existed. With `k` (the report's
+    event_spearman_k) above 1 the intervals are family-wise over that many events, and the column says so; older
+    reports and single-event ones keep the plain 90% heading."""
     if not by_event:
         return ""
+    family = isinstance(k, int) and not isinstance(k, bool) and k > 1
+    heading = f"90% family-wise CI over {k:,} events" if family else "90% CI"
+    family_note = (f" Each interval is widened so that across all {k:,} events the chance any of them clears 0 when "
+                   "Jev has no skill on any stays near 10%." if family else "")
     rows = "".join(
         f'<tr><td>{escape(ev)}</td><td class="num">{v["n"]:,}</td><td class="num">{v["mean_abs_ar"]:.2%}</td>'
         f'<td class="num">{fmt_metric(v.get("spearman"), ".2f")}</td><td class="num">{_event_ci(v)}</td></tr>'
@@ -227,9 +233,9 @@ def _by_event_table(by_event: dict | None) -> str:
     )
     return ('<h3>Within each event type</h3><div class="scroll"><table>'
             '<tr><th>Event</th><th class="num">Filings</th><th class="num">Mean |abnormal return|</th>'
-            '<th class="num">Rank correlation</th><th class="num">90% CI</th></tr>' + rows + "</table></div>"
+            f'<th class="num">Rank correlation</th><th class="num">{heading}</th></tr>' + rows + "</table></div>"
             '<p class="muted">A grey interval spans 0: on this many filings that event\'s correlation can\'t be told '
-            'from none.</p>')
+            f'from none.{family_note}</p>')
 
 
 def _event_ci(v: dict) -> str:
@@ -514,7 +520,7 @@ def build(conn: sqlite3.Connection, report: dict | None, now: datetime | None = 
             + '<details><summary class="muted">Table view</summary><div class="scroll"><table>'
             '<tr><th>Score</th><th class="num">Filings</th><th class="num">Mean |abnormal return|</th></tr>'
             + rows + "</table></div></details>"
-            + _by_event_table(report.get("by_event"))
+            + _by_event_table(report.get("by_event"), report.get("event_spearman_k"))
             + _by_direction_table(report.get("by_direction"))
             + _by_confidence_table(report.get("by_confidence"))
             + f'<p class="muted">Item-code rule ({report["rule_flagged"]:,} flags): '
@@ -587,7 +593,7 @@ def _report_problem(report: dict) -> str | None:
     for key in ("gap_ratio", "gap_ci_low", "gap_ci_high", "random_gap_ratio", "spearman", "random_spearman",
                 "spearman_ci_low", "spearman_ci_high", "rule_lift", "jev_lift_same_budget",
                 "lift_diff_ci_low", "lift_diff_ci_high", "hit_rate_top10_daily", "big_move_base_rate", "top10_days",
-                "hit_rate_top10_diff_ci_low", "hit_rate_top10_diff_ci_high"):
+                "hit_rate_top10_diff_ci_low", "hit_rate_top10_diff_ci_high", "event_spearman_k", "event_ci_level"):
         if not (report.get(key) is None or _is_number(report[key])):
             return f"{key!r} not a number"
     by_score = report.get("by_score")
