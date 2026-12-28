@@ -22,6 +22,7 @@ from tape.evaluate import (
     NotEnoughOutcomes,
     PricesUnavailable,
     _percentile_ci,
+    _permutation_p,
     _row_spearman,
     bootstrap_gap_ci,
     bootstrap_hit_diff_ci,
@@ -522,6 +523,44 @@ def test_evaluate_detects_signal():
     assert r.gap_ci_low > 1.5  # a real signal on 400 rows stays clear of 1x
     text = format_report(r)
     assert "Spearman" in text and "90% CI" in text
+
+
+def test_perfect_ranking_gets_the_smallest_permutation_p():
+    df = _frame(signal=0.0, n=200)
+    # Materiality ranks the moves exactly: no shuffle can match the gap or the Spearman.
+    df["materiality"] = df["abs_ar"].rank().to_numpy()
+    r = evaluate(df, shuffles=200)
+    assert r.random_gap_p == pytest.approx(1 / 201)
+    assert r.random_spearman_p == pytest.approx(1 / 201)
+
+
+def test_unrelated_scores_get_a_permutation_p_away_from_zero():
+    # Not seed 1: its random scores happen to give a 1.35x gap that only ~1% of shuffles reach, which is
+    # exactly the kind of chance result the p-value is there to flag.
+    r = evaluate(_frame(signal=0.0, seed=3))
+    assert r.random_gap_p > 0.2 and r.random_spearman_p > 0.2
+
+
+def test_permutation_p_counts_ties_and_skips_undefined_shuffles():
+    nan = float("nan")
+    assert _permutation_p(1.5, [1.0, 1.5, 2.0, nan]) == pytest.approx(3 / 4)
+    assert math.isnan(_permutation_p(nan, [1.0, 2.0]))
+    assert math.isnan(_permutation_p(1.5, [nan, nan]))
+
+
+def test_permutation_p_is_null_in_json_and_absent_from_text_when_undefined():
+    df = _frame(signal=1.0, n=200)
+    df["materiality"] = 3.0
+    r = evaluate(df)
+    assert math.isnan(r.random_spearman_p)
+    assert json.loads(r.to_json())["random_spearman_p"] is None
+    assert "p=" not in format_report(r).split("Spearman score vs move")[1].splitlines()[0]
+
+
+def test_format_report_prints_the_permutation_p_next_to_the_random_baseline():
+    r = replace(evaluate(_frame(signal=0.0)), random_gap_p=0.0299, random_spearman_p=0.5)
+    text = format_report(r)
+    assert ", p=0.030)" in text and ", p=0.500)" in text
 
 
 def test_score_buckets_round_halves_up():
