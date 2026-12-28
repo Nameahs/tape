@@ -79,6 +79,17 @@ def test_build_shows_spearman_interval(conn):
     assert "90% CI -0.04 to 0.20, random " in html
 
 
+def test_build_shows_permutation_p_next_to_the_random_baseline(conn):
+    html = build(conn, {**REPORT, "random_gap_p": 0.004975, "random_spearman_p": 0.31}, NOW)
+    assert "random 1.00x, p=0.005" in html and "random 0.00, p=0.310" in html
+
+
+@pytest.mark.parametrize("extra", [{}, {"random_gap_p": None, "random_spearman_p": float("nan")}])
+def test_build_leaves_out_a_missing_or_undefined_permutation_p(extra, conn):
+    html = build(conn, {**REPORT, **extra}, NOW)
+    assert "p=" not in html and "nan" not in html
+
+
 @pytest.mark.parametrize("extra", [{"spearman_ci_low": None, "spearman_ci_high": None},
                                    {"spearman_ci_low": float("nan"), "spearman_ci_high": 0.2}])
 def test_build_leaves_out_an_undefined_spearman_interval(extra, conn):
@@ -169,6 +180,8 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "gap_ci_high": [3.1]}, "'gap_ci_high' not a number"),
     ({**REPORT, "random_gap_ratio": {"value": 1.0}}, "'random_gap_ratio' not a number"),
     ({**REPORT, "spearman": "0.21"}, "'spearman' not a number"),
+    ({**REPORT, "random_gap_p": "0.03"}, "'random_gap_p' not a number"),
+    ({**REPORT, "random_spearman_p": [0.5]}, "'random_spearman_p' not a number"),
     ({**REPORT, "random_spearman": False}, "'random_spearman' not a number"),
     ({**REPORT, "rule_lift": "1.6x"}, "'rule_lift' not a number"),
     ({**REPORT, "jev_lift_same_budget": [2.1]}, "'jev_lift_same_budget' not a number"),

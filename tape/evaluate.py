@@ -314,6 +314,19 @@ def _mean_defined(values: list[float]) -> float:
     return sum(defined) / len(defined) if defined else float("nan")
 
 
+def _permutation_p(observed: float, shuffled: list[float]) -> float:
+    """One-sided permutation p-value: how often a shuffle of the scores does at least as well as `observed`.
+
+    (1 + #{shuffled >= observed}) / (1 + shuffles), counting only the shuffles where the metric is defined, so
+    the smallest possible value is 1 / (1 + shuffles) rather than an impossible 0. NaN when `observed` is
+    undefined or no shuffle is.
+    """
+    defined = [v for v in shuffled if not math.isnan(v)]
+    if math.isnan(observed) or not defined:
+        return float("nan")
+    return (1 + sum(v >= observed for v in defined)) / (1 + len(defined))
+
+
 def rule_flag(items: pd.Series) -> pd.Series:
     return items.fillna("").map(lambda s: bool(RULE_ITEMS & set(s.split(","))))
 
@@ -393,6 +406,11 @@ class Report:
     # MIN_OUTCOMES forward filings. The gap uses the full sample's cap, so it is on the same scale as gap_ratio.
     forward_n: int = 0
     forward: dict[str, float] = field(default_factory=dict)
+    # One-sided permutation p-values for gap_ratio and spearman against the shuffled baseline (see
+    # _permutation_p): the share of score shuffles that match or beat Jev. NaN when the metric or every shuffle is
+    # undefined (and in reports written before they existed).
+    random_gap_p: float = float("nan")
+    random_spearman_p: float = float("nan")
 
     def to_json(self) -> str:
         # Undefined metrics (no rule flags, all scores tied, ...) are NaN in memory. Bare NaN tokens
@@ -660,15 +678,17 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
     # Frames built by hand (and stores read before scored_at was loaded) have no forward column: all backfill.
     forward = df["forward"].astype(bool) if "forward" in df else pd.Series(False, index=df.index)
 
+    gap_ratio, rho = _gap(score, move), spearman(score, raw_move)
+
     return Report(
         n=n,
         by_score=by_score,
         top10_mean=float(move.loc[order[: max(1, n // 10)]].mean()),
         bottom50_mean=float(move.loc[order[n // 2:]].mean()),
-        gap_ratio=_gap(score, move),
+        gap_ratio=gap_ratio,
         gap_ci_low=ci_low,
         gap_ci_high=ci_high,
-        spearman=spearman(score, raw_move),
+        spearman=rho,
         hit_rate_top10_daily=top10["hit_rate_top10_daily"],
         random_gap_ratio=_mean_defined(rand_gaps),
         random_spearman=_mean_defined(rand_rhos),
@@ -696,6 +716,8 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
         event_ci_level=event_level,
         forward_n=int(forward.sum()),
         forward=_forward_block(df[forward], move, seed),
+        random_gap_p=_permutation_p(gap_ratio, rand_gaps),
+        random_spearman_p=_permutation_p(rho, rand_rhos),
     )
 
 
@@ -907,9 +929,9 @@ def format_report(r: Report) -> str:
         *_by_confidence_lines(r.by_confidence),
         "",
         f"Top 10% vs bottom 50%:  {r.top10_mean:.2%} vs {r.bottom50_mean:.2%}  = {fmt_metric(r.gap_ratio, '.2f', 'x')}"
-        f"  ({_ci_text(r)}; random {fmt_metric(r.random_gap_ratio, '.2f', 'x')})",
+        f"  ({_ci_text(r)}; random {fmt_metric(r.random_gap_ratio, '.2f', 'x')}{_p_text(r.random_gap_p)})",
         f"Spearman score vs move: {fmt_metric(r.spearman, '.3f')}"
-        f"  ({_spearman_ci_text(r)}; random {fmt_metric(r.random_spearman, '.3f')})",
+        f"  ({_spearman_ci_text(r)}; random {fmt_metric(r.random_spearman, '.3f')}{_p_text(r.random_spearman_p)})",
         f"Top-{DAILY_PICKS} daily picks moving > {BIG_MOVE:.0%}: {fmt_metric(r.hit_rate_top10_daily, '.0%')}"
         f"{_vs_all_text(r.big_move_base_rate)}  ({r.top10_days} days with more than {DAILY_PICKS} filings)"
         f"{_top10_diff_text(r)}",
@@ -920,6 +942,11 @@ def format_report(r: Report) -> str:
         *_forward_lines(r),
     ]
     return "\n".join(lines)
+
+
+def _p_text(p: float) -> str:
+    """", p=0.03" after a shuffled baseline, or nothing when the p-value is undefined."""
+    return f", p={p:.3f}" if math.isfinite(p) else ""
 
 
 def _forward_lines(r: Report) -> list[str]:
