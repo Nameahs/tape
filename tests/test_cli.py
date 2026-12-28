@@ -1049,6 +1049,29 @@ def test_evaluate_says_how_many_scored_filings_were_never_priced(tmp_path, monke
     assert (report["unpriced"], report["no_ticker"]) == (1, 1)
 
 
+def test_evaluate_folds_same_day_filings_of_one_company(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "t.db"
+    monkeypatch.setenv("TAPE_DB_PATH", str(path))
+    _seed_outcomes(path)
+    conn = db.connect(path)
+    # Two more 8-Ks from T0 on its event day, less material than its seeded one: the same move, not new draws.
+    for n in (950, 951):
+        f = make_filing(n, ticker="T0")
+        db.upsert_filing(conn, f)
+        db.upsert_score(conn, make_score(f.accession_no, 0.5))
+        conn.execute("INSERT INTO outcomes VALUES (?, '2026-10-06', 0.01, 0.0, 0.01, 0.01)", (f.accession_no,))
+    conn.commit()
+    conn.close()
+    out = tmp_path / "eval.json"
+
+    assert main(["evaluate", "--skip-prices", "--out", str(out)]) == 0
+
+    assert ("Filings evaluated: 25 (2 same-day filings folded into the company's most material one)"
+            in capsys.readouterr().out)
+    report = json.loads(out.read_text())
+    assert (report["n"], report["same_day_folded"]) == (25, 2)
+
+
 def test_evaluate_without_yfinance_is_a_configuration_error(tmp_path, monkeypatch, capsys):
     path = tmp_path / "t.db"
     monkeypatch.setenv("TAPE_DB_PATH", str(path))

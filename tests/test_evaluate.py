@@ -1766,3 +1766,12 @@ def test_folded_frame_evaluates_one_row_per_company_day():
     kept, folded = fold_same_day(pd.concat([df, dup], ignore_index=True))
     assert folded == 30
     assert evaluate(kept).n == len(df)
+
+
+def test_report_prints_and_writes_the_same_day_fold():
+    r = evaluate(_frame(signal=2.0))
+    assert "folded" not in format_report(r)
+    r.same_day_folded = 3
+    assert format_report(r).startswith(
+        f"Filings evaluated: {r.n} (3 same-day filings folded into the company's most material one)")
+    assert _strict_loads(r.to_json())["same_day_folded"] == 3

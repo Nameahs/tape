@@ -517,7 +517,7 @@ def cmd_evaluate(args, settings, conn) -> int:
                 print(f"no market close for {day} ({waiting} {'filing' if waiting == 1 else 'filings'} waiting); "
                       "if NYSE was closed that day, add it to NYSE_UNSCHEDULED_CLOSURES")
     # The outcome is a company's move on a day, so the sample is company-days rather than filings.
-    frame, _ = fold_same_day(load_frame(conn))
+    frame, folded = fold_same_day(load_frame(conn))
     try:
         report = evaluate(frame)
     except NotEnoughOutcomes as e:
@@ -527,6 +527,7 @@ def cmd_evaluate(args, settings, conn) -> int:
         return 0
     # Filings that never got an outcome aren't in the metrics; say how many so a skewed sample shows.
     report.unpriced, report.no_ticker = not_priced(conn)
+    report.same_day_folded = folded
     print(format_report(report))
     try:
         write_atomic(Path(args.out), report.to_json())
