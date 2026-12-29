@@ -662,6 +662,21 @@ def winsorize(move: pd.Series, pct: float = WINSOR_PCT) -> tuple[pd.Series, floa
     return move.clip(upper=cap), cap, over
 
 
+def _shuffled(score: pd.Series, move: pd.Series, raw_move: pd.Series, shuffles: int,
+              seed: int) -> tuple[list[float], list[float]]:
+    """The gap (on the capped `move`) and the Spearman (on `raw_move`) for `shuffles` permutations of `score`.
+
+    Its own generator per call, so the shuffles of one set of rows don't depend on what else was drawn first.
+    """
+    rng = np.random.default_rng(seed)
+    gaps, rhos = [], []
+    for _ in range(shuffles):
+        fake = pd.Series(rng.permutation(score.to_numpy()), index=score.index)
+        gaps.append(_gap(fake, move))
+        rhos.append(spearman(fake, raw_move))
+    return gaps, rhos
+
+
 def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
     if len(df) < MIN_OUTCOMES:
         raise NotEnoughOutcomes(len(df))
@@ -682,12 +697,7 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
 
     top10 = _top10(df, seed)
 
-    rng = np.random.default_rng(seed)
-    rand_gaps, rand_rhos = [], []
-    for _ in range(shuffles):
-        fake = pd.Series(rng.permutation(score.to_numpy()), index=score.index)
-        rand_gaps.append(_gap(fake, move))
-        rand_rhos.append(spearman(fake, raw_move))
+    rand_gaps, rand_rhos = _shuffled(score, move, raw_move, shuffles, seed)
 
     # Compare Jev to the rule at the same alert volume: flag Jev's top-k where k = rule's count.
     flag = rule_flag(df["items"])
@@ -745,7 +755,7 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
         direction_ci_k=direction_k,
         direction_ci_level=direction_level,
         forward_n=int(forward.sum()),
-        forward=_forward_block(df[forward], move, seed),
+        forward=_forward_block(df[forward], move, seed, shuffles),
         random_gap_p=_permutation_p(gap_ratio, rand_gaps),
         random_spearman_p=_permutation_p(rho, rand_rhos),
     )
@@ -780,25 +790,30 @@ def _top10(df: pd.DataFrame, seed: int) -> dict[str, float]:
     }
 
 
-def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int) -> dict[str, float]:
+def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int, shuffles: int = 200) -> dict[str, float]:
     """The headline metrics over the forward-period rows `fwd`, or {} below MIN_OUTCOMES of them.
 
     `move` is the full sample's capped |abnormal return|: recapping at the forward rows' own 99th percentile would
     put the two gaps on different scales, and on a few dozen filings would cap little more than the largest one.
+    The permutation p-values shuffle scores among the forward filings only, so backfill rows can't move them.
     """
     if len(fwd) < MIN_OUTCOMES:
         return {}
     score, capped, raw = fwd["materiality"], move.loc[fwd.index], fwd["abs_ar"]
     gap_low, gap_high = bootstrap_gap_ci(score, capped, seed=seed)
     rho_low, rho_high = bootstrap_spearman_ci(score, raw, seed=seed)
+    gap, rho = _gap(score, capped), spearman(score, raw)
+    rand_gaps, rand_rhos = _shuffled(score, capped, raw, shuffles, seed)
     return {
         "n": int(len(fwd)),
-        "gap_ratio": _gap(score, capped),
+        "gap_ratio": gap,
         "gap_ci_low": gap_low,
         "gap_ci_high": gap_high,
-        "spearman": spearman(score, raw),
+        "random_gap_p": _permutation_p(gap, rand_gaps),
+        "spearman": rho,
         "spearman_ci_low": rho_low,
         "spearman_ci_high": rho_high,
+        "random_spearman_p": _permutation_p(rho, rand_rhos),
         **_top10(fwd, seed),
     }
 
@@ -988,6 +1003,11 @@ def _p_text(p: float) -> str:
     return f", p={p:.3f}" if math.isfinite(p) else ""
 
 
+def _number_or_nan(value: float | None) -> float:
+    """A metric read back from a report dict: None (missing, or null in JSON) becomes NaN."""
+    return float("nan") if value is None else float(value)
+
+
 def _forward_lines(r: Report) -> list[str]:
     """The live forward period on its own: always its size, and the headline metrics once there are enough."""
     title = f"Live forward period (scored before the event day's close): {r.forward_n:,} filings"
@@ -999,8 +1019,10 @@ def _forward_lines(r: Report) -> list[str]:
     lines = [
         "",
         title,
-        f"  Top 10% vs bottom 50%: {fmt_metric(f.get('gap_ratio'), '.2f', 'x')}  ({gap_ci})",
-        f"  Spearman score vs move: {fmt_metric(f.get('spearman'), '.3f')}  ({rho_ci})",
+        f"  Top 10% vs bottom 50%: {fmt_metric(f.get('gap_ratio'), '.2f', 'x')}  ({gap_ci}"
+        f"{_p_text(_number_or_nan(f.get('random_gap_p')))})",
+        f"  Spearman score vs move: {fmt_metric(f.get('spearman'), '.3f')}  ({rho_ci}"
+        f"{_p_text(_number_or_nan(f.get('random_spearman_p')))})",
         f"  Top-{DAILY_PICKS} daily picks moving > {BIG_MOVE:.0%}: {fmt_metric(f.get('hit_rate_top10_daily'), '.0%')}"
         f"{_vs_all_text(f.get('big_move_base_rate', float('nan')))}  ({f.get('top10_days', 0)} days with more than "
         f"{DAILY_PICKS} filings)",

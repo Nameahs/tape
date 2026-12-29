@@ -228,6 +228,7 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "forward_n": "12"}, "'forward_n' not a number"),
     ({**REPORT, "forward_n": 40, "forward": [1]}, "'forward' not an object"),
     ({**REPORT, "forward_n": 40, "forward": {"n": 40, "spearman": "0.2"}}, "forward 'spearman' not a number"),
+    ({**REPORT, "forward_n": 40, "forward": {"n": 40, "random_gap_p": "0.1"}}, "forward 'random_gap_p' not a number"),
     ({**REPORT, "by_confidence": {"direction": {"median": 0.5, "low": {"n": 30, "hit_rate": "50%"},
                                                 "high": {"n": 30}}}}, "'low' half"),
 ])
@@ -809,3 +810,31 @@ def test_build_shows_na_for_undefined_forward_metrics(conn):
     html = build(conn, {**REPORT, "forward_n": 25, "forward": forward}, NOW)
     section = html.split("<h3>Live forward period</h3>")[1]
     assert "<b>n/a</b>" in section and "nan" not in html
+
+
+def test_build_shows_forward_permutation_p_values(conn):
+    forward = {"n": 40, "gap_ratio": 1.4, "gap_ci_low": 0.9, "gap_ci_high": 2.1, "random_gap_p": 0.1204,
+               "spearman": 0.1, "spearman_ci_low": -0.2, "spearman_ci_high": 0.4, "random_spearman_p": 0.2,
+               "top10_days": 0}
+    html = build(conn, {**REPORT, "forward_n": 40, "forward": forward}, NOW)
+    section = html.split("<h3>Live forward period</h3>")[1]
+    assert "90% CI 0.90-2.10x, p=0.120" in section
+    assert "90% CI -0.20 to 0.40, p=0.200" in section
+    assert "random" not in section.split("</div></div>")[0]
+
+
+@pytest.mark.parametrize("p", [None, float("nan")])
+def test_build_leaves_out_undefined_forward_p_values(conn, p):
+    forward = {"n": 40, "gap_ratio": 1.4, "gap_ci_low": 0.9, "gap_ci_high": 2.1, "random_gap_p": p,
+               "spearman": None, "random_spearman_p": p, "top10_days": 0}
+    section = build(conn, {**REPORT, "forward_n": 40, "forward": forward}, NOW).split("Live forward period")[1]
+    assert "p=" not in section and "nan" not in section
+
+
+def test_build_shows_forward_p_from_a_real_report(conn, tmp_path):
+    df = _frame(signal=2.0)
+    df["forward"] = True
+    path = tmp_path / "eval.json"
+    path.write_text(evaluate(df).to_json())
+    forward = write(conn, tmp_path / "dash.html", path).read_text().split("<h3>Live forward period</h3>")[1]
+    assert "x, p=0.005" in forward
