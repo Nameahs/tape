@@ -1827,3 +1827,52 @@ def test_report_prints_and_writes_the_same_day_fold():
     assert format_report(r).startswith(
         f"Filings evaluated: {r.n} (3 same-day filings folded into the company's most material one)")
     assert _strict_loads(r.to_json())["same_day_folded"] == 3
+
+
+def test_forward_block_gets_the_smallest_permutation_p_for_a_perfect_ranking():
+    df = _frame(signal=0.0, n=200)
+    df["forward"] = np.arange(len(df)) < 60
+    # Forward scores rank their own moves exactly; backfill scores are noise.
+    fwd = df["forward"]
+    df.loc[fwd, "materiality"] = df.loc[fwd, "abs_ar"].rank().to_numpy()
+    f = evaluate(df, shuffles=200).forward
+    assert f["random_gap_p"] == pytest.approx(1 / 201)
+    assert f["random_spearman_p"] == pytest.approx(1 / 201)
+
+
+def test_forward_permutation_p_ignores_backfill_rows_and_their_order():
+    df = _frame(signal=1.0, n=200)
+    df["forward"] = np.arange(len(df)) < 50
+    # Keep every move under the cap whichever backfill rows are present, so the forward gap is on the same scale.
+    df["abs_ar"] = df["abnormal_return"] = np.minimum(df["abs_ar"], 0.02)
+    df.loc[df.index[-5:], ["abs_ar", "abnormal_return"]] = 0.5
+    base = evaluate(df).forward
+    more = pd.concat([df, _frame(signal=0.0, n=150, seed=9).assign(
+        accession_no=lambda d: "b" + d["accession_no"], forward=False)], ignore_index=True)
+    more = more.sample(frac=1.0, random_state=4)
+    after = evaluate(more).forward
+    assert after["random_gap_p"] == base["random_gap_p"]
+    assert after["random_spearman_p"] == base["random_spearman_p"]
+    assert 0 < base["random_spearman_p"] < 1
+
+
+def test_forward_lines_print_the_permutation_p():
+    df = _frame(signal=2.0)
+    df["forward"] = np.arange(len(df)) < 100
+    r = evaluate(df)
+    r.forward.update(random_gap_p=0.1204, random_spearman_p=0.0101)
+    forward = format_report(r).split("Live forward period")[1]
+    assert ", p=0.120)" in forward and ", p=0.010)" in forward
+    assert _strict_loads(evaluate(df).to_json())["forward"]["random_spearman_p"] is not None
+
+
+def test_forward_lines_without_p_values_render_as_before():
+    df = _frame(signal=2.0)
+    df["forward"] = np.arange(len(df)) < 100
+    r = evaluate(df)
+    for key in ("random_gap_p", "random_spearman_p"):
+        del r.forward[key]
+    lines = format_report(r).split("Live forward period")[1].splitlines()
+    assert lines[1].endswith(")") and "p=" not in lines[1] and "p=" not in lines[2]
+    r.forward.update(random_gap_p=None, random_spearman_p=float("nan"))
+    assert "p=" not in format_report(r).split("Live forward period")[1]
