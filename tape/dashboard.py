@@ -23,7 +23,7 @@ SCORE_BUCKETS = ("1", "2", "3", "4", "5")
 # What the forward-period tiles format from the report's `forward` block; _report_problem checks each.
 FORWARD_METRICS = ("gap_ratio", "gap_ci_low", "gap_ci_high", "spearman", "spearman_ci_low", "spearman_ci_high",
                    "hit_rate_top10_daily", "big_move_base_rate", "top10_days", "hit_rate_top10_diff_ci_low",
-                   "hit_rate_top10_diff_ci_high")
+                   "hit_rate_top10_diff_ci_high", "random_gap_p", "random_spearman_p")
 # The 24 hours' filings, both seeking on idx_filings_accepted_jd (keep the exact julianday(f.accepted_at)
 # expression); tests check the plans. The recent table sorts only that window's rows.
 RECENT_SQL = """
@@ -418,8 +418,12 @@ def _forward_section(report: dict) -> str:
     forward = report.get("forward")
     if not forward:
         return f"{head}{count} so far, too few to evaluate on their own yet.</p>"
+    # No shuffled mean for the forward period, just how often a shuffle of its scores matches or beats Jev.
+    p_notes = (_p_note(forward.get("random_gap_p")).removeprefix(", "),
+               _p_note(forward.get("random_spearman_p")).removeprefix(", "))
     return (f"{head}{count}, so the move each is judged on was still to come when Jev scored it. "
-            f'The cleaner test of the numbers above.</p><div class="tiles">{"".join(_headline_tiles(forward))}</div>')
+            f'The cleaner test of the numbers above.</p><div class="tiles">{"".join(_headline_tiles(forward, p_notes))}'
+            "</div>")
 
 
 def _lift_diff_note(report: dict) -> str:
