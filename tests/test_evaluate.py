@@ -21,6 +21,8 @@ from tape.evaluate import (
     UNPRICED_SQL,
     NotEnoughOutcomes,
     PricesUnavailable,
+    _day_shuffled,
+    _gap,
     _percentile_ci,
     _permutation_p,
     _row_spearman,
@@ -559,9 +561,76 @@ def test_permutation_p_is_null_in_json_and_absent_from_text_when_undefined():
 
 
 def test_format_report_prints_the_permutation_p_next_to_the_random_baseline():
-    r = replace(evaluate(_frame(signal=0.0)), random_gap_p=0.0299, random_spearman_p=0.5)
+    nan = float("nan")
+    r = replace(evaluate(_frame(signal=0.0)), random_gap_p=0.0299, random_spearman_p=0.5,
+                day_shuffled_gap_p=nan, day_shuffled_spearman_p=nan)
     text = format_report(r)
     assert ", p=0.030)" in text and ", p=0.500)" in text
+
+
+def _day_volatility_frame(days: int = 40, per_day: int = 10, seed: int = 5) -> pd.DataFrame:
+    """Moves set by the day's volatility; scores that know the volatile days but rank randomly within each."""
+    rng = np.random.default_rng(seed)
+    n = days * per_day
+    day = np.repeat(np.arange(days), per_day)
+    vol = rng.uniform(0.005, 0.05, days)
+    move = np.abs(rng.normal(0, vol[day]))
+    score = 1 + 3 * (vol[day] - 0.005) / 0.045 + rng.uniform(0, 1, n)
+    df = _frame(signal=0.0, n=n)
+    df["event_day"] = [f"2026-{1 + d // 28:02d}-{1 + d % 28:02d}" for d in day]
+    df["materiality"], df["abnormal_return"], df["abs_ar"] = score, move, move
+    return df
+
+
+def test_day_level_skill_passes_the_whole_sample_shuffle_but_not_the_within_day_one():
+    r = evaluate(_day_volatility_frame())
+    assert r.random_gap_p < 0.01 and r.random_spearman_p < 0.01
+    assert r.day_shuffled_gap_p > 0.1 and r.day_shuffled_spearman_p > 0.1
+
+
+def test_within_day_ranking_gets_small_p_values_under_both_shuffles():
+    r = evaluate(_frame(signal=2.0))
+    assert r.random_gap_p < 0.01 and r.random_spearman_p < 0.01
+    assert r.day_shuffled_gap_p < 0.01 and r.day_shuffled_spearman_p < 0.01
+
+
+def test_perfect_ranking_gets_the_smallest_within_day_p():
+    df = _frame(signal=0.0, n=200)
+    df["materiality"] = df["abs_ar"].rank().to_numpy()
+    r = evaluate(df, shuffles=200)
+    assert r.day_shuffled_gap_p == pytest.approx(1 / 201)
+    assert r.day_shuffled_spearman_p == pytest.approx(1 / 201)
+
+
+def test_day_shuffle_leaves_single_filing_days_and_their_scores_alone():
+    df = _frame(signal=0.0, n=60)
+    df["event_day"] = [f"2026-09-{1 + i % 2:02d}" if i < 20 else f"2026-10-{i}" for i in range(60)]
+    score = df["materiality"]
+    # Only the 20 rows on the two shared days can trade scores, and only with their own day.
+    rng = np.random.default_rng(1)
+    fake = score.to_numpy().copy()
+    days = df["event_day"].to_numpy()
+    for d in ("2026-09-01", "2026-09-02"):
+        pos = np.flatnonzero(days == d)
+        fake[pos] = rng.permutation(fake[pos])
+    expected = _gap(pd.Series(fake, index=score.index), df["abs_ar"])
+    assert _day_shuffled(score, df["abs_ar"], df["abs_ar"], df["event_day"], 1, seed=1)[0] == [expected]
+
+
+def test_within_day_p_is_undefined_when_no_day_has_two_filings():
+    df = _frame(signal=1.0, n=40)
+    df["event_day"] = [f"2026-{1 + i // 28:02d}-{1 + i % 28:02d}" for i in range(40)]
+    r = evaluate(df)
+    assert math.isnan(r.day_shuffled_gap_p) and math.isnan(r.day_shuffled_spearman_p)
+    assert json.loads(r.to_json())["day_shuffled_gap_p"] is None
+    assert "within-day" not in format_report(r)
+
+
+def test_format_report_prints_the_within_day_p_after_the_whole_sample_one():
+    r = replace(evaluate(_frame(signal=0.0)), random_gap_p=0.004, day_shuffled_gap_p=0.0901,
+                random_spearman_p=0.5, day_shuffled_spearman_p=0.61)
+    text = format_report(r)
+    assert ", p=0.004, within-day p=0.090)" in text and ", p=0.500, within-day p=0.610)" in text
 
 
 def test_score_buckets_round_halves_up():
