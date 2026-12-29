@@ -253,10 +253,16 @@ def _event_ci(v: dict) -> str:
 DIRECTION_ORDER = ("good", "bad", "mixed", "neutral")
 
 
-def _by_direction_table(by_direction: dict | None) -> str:
-    """Signed move and hit rate by Jev's direction label. Absent from reports written before it existed."""
+def _by_direction_table(by_direction: dict | None, k: object = None) -> str:
+    """Signed move and hit rate by Jev's direction label. Absent from reports written before it existed. With `k`
+    (the report's direction_ci_k) above 1 the hit-rate intervals are family-wise over that many differences, and
+    the columns say so; older reports and ones with a single difference keep the plain 90% headings."""
     if not by_direction:
         return ""
+    family = isinstance(k, int) and not isinstance(k, bool) and k > 1
+    ci = f"90% family-wise CI over {k:,}" if family else "90% CI"
+    family_note = (f" The intervals are widened so that across all {k:,} of them the chance any clears 0 when no "
+                   "label has an edge stays near 10%." if family else "")
     order = {label: i for i, label in enumerate(DIRECTION_ORDER)}
     rows = "".join(
         f'<tr><td>{escape(label)}</td><td class="num">{v["n"]:,}</td><td class="num">{v["mean_ar"]:+.2%}</td>'
@@ -270,13 +276,14 @@ def _by_direction_table(by_direction: dict | None) -> str:
     )
     return ('<h3>Does the direction call get the sign right?</h3>'
             '<p class="muted">"All filings" is how many moved that way whatever their label: the bar a hit rate has '
-            'to clear. "Minus all, 90% CI" is a bootstrap interval for the difference; a grey one spans 0, so the '
-            'label shows no edge over a label-blind call. The score 3+ columns wait for 20 such filings per label.</p>'
+            f'to clear. "Minus all, {ci}" is a bootstrap interval for the difference; a grey one spans 0, so the '
+            'label shows no edge over a label-blind call. The score 3+ columns wait for 20 such filings per label.'
+            f'{family_note}</p>'
             '<div class="scroll"><table>'
             '<tr><th>Direction</th><th class="num">Filings</th><th class="num">Mean abnormal return</th>'
-            '<th class="num">Moved that way</th><th class="num">All filings</th><th class="num">Minus all, 90% CI</th>'
+            f'<th class="num">Moved that way</th><th class="num">All filings</th><th class="num">Minus all, {ci}</th>'
             '<th class="num">Moved that way, score 3+</th><th class="num">All filings, score 3+</th>'
-            '<th class="num">Minus all, score 3+, 90% CI</th></tr>'
+            f'<th class="num">Minus all, score 3+, {ci}</th></tr>'
             + rows + "</table></div>")
 
 
@@ -532,7 +539,7 @@ def build(conn: sqlite3.Connection, report: dict | None, now: datetime | None = 
             '<tr><th>Score</th><th class="num">Filings</th><th class="num">Mean |abnormal return|</th></tr>'
             + rows + "</table></div></details>"
             + _by_event_table(report.get("by_event"), report.get("event_spearman_k"))
-            + _by_direction_table(report.get("by_direction"))
+            + _by_direction_table(report.get("by_direction"), report.get("direction_ci_k"))
             + _by_confidence_table(report.get("by_confidence"))
             + f'<p class="muted">Item-code rule ({report["rule_flagged"]:,} flags): '
             f'lift {fmt_metric(report.get("rule_lift"), ".2f", "x")}. '
@@ -605,7 +612,8 @@ def _report_problem(report: dict) -> str | None:
                 "random_gap_p", "random_spearman_p",
                 "spearman_ci_low", "spearman_ci_high", "rule_lift", "jev_lift_same_budget",
                 "lift_diff_ci_low", "lift_diff_ci_high", "hit_rate_top10_daily", "big_move_base_rate", "top10_days",
-                "hit_rate_top10_diff_ci_low", "hit_rate_top10_diff_ci_high", "event_spearman_k", "event_ci_level"):
+                "hit_rate_top10_diff_ci_low", "hit_rate_top10_diff_ci_high", "event_spearman_k", "event_ci_level",
+                "direction_ci_k", "direction_ci_level"):
         if not (report.get(key) is None or _is_number(report[key])):
             return f"{key!r} not a number"
     by_score = report.get("by_score")

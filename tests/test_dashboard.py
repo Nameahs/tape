@@ -196,6 +196,8 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "spearman_ci_high": True}, "'spearman_ci_high' not a number"),
     ({**REPORT, "event_spearman_k": "3"}, "'event_spearman_k' not a number"),
     ({**REPORT, "event_ci_level": [0.97]}, "'event_ci_level' not a number"),
+    ({**REPORT, "direction_ci_k": "4"}, "'direction_ci_k' not a number"),
+    ({**REPORT, "direction_ci_level": "97.5%"}, "'direction_ci_level' not a number"),
     ({**REPORT, "by_event": [1]}, "'by_event' not an object"),
     ({**REPORT, "by_event": {"mna": {"n": 9}}}, "event 'mna'"),
     ({**REPORT, "by_event": {"mna": {"n": 9, "mean_abs_ar": 0.02, "spearman": "0.3"}}}, "event 'mna'"),
@@ -724,6 +726,29 @@ def test_build_shows_each_event_spearman_interval(conn):
     assert "+0.08 to +0.52" in row("mna") and "muted" not in row("mna")
     assert '<span class="muted">-0.20 to +0.41</span>' in row("earnings")
     assert row("other").count("n/a") == 2
+
+
+def test_build_labels_direction_intervals_family_wise(conn):
+    html = build(conn, {**REPORT, "by_direction": BY_DIRECTION, "direction_ci_k": 4, "direction_ci_level": 0.975}, NOW)
+    assert '<th class="num">Minus all, 90% family-wise CI over 4</th>' in html
+    assert '<th class="num">Minus all, score 3+, 90% family-wise CI over 4</th>' in html
+    assert "across all 4 of them" in html
+
+
+@pytest.mark.parametrize("extra", [{}, {"direction_ci_k": 1, "direction_ci_level": 0.9},
+                                   {"direction_ci_k": None, "direction_ci_level": None}])
+def test_build_keeps_the_plain_90_direction_headings_for_older_and_single_difference_reports(extra, conn):
+    html = build(conn, {**REPORT, "by_direction": BY_DIRECTION, **extra}, NOW)
+    assert '<th class="num">Minus all, 90% CI</th>' in html
+    assert "family-wise" not in html
+
+
+def test_build_labels_a_real_reports_direction_intervals(conn):
+    df = _frame(signal=0.0, n=200)
+    df["direction"] = ["good", "bad"] * 100
+    report = json.loads(evaluate(df).to_json())
+    assert report["direction_ci_k"] >= 2
+    assert f"Minus all, 90% family-wise CI over {report['direction_ci_k']}" in build(conn, report, NOW)
 
 
 def test_build_labels_event_intervals_family_wise(conn):

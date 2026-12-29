@@ -74,6 +74,9 @@ MIN_DEFINED_DRAWS = 0.9
 # on any of them. Each event's interval is widened to 1 - EVENT_FAMILY_ALPHA / k (Bonferroni over the k events), so
 # with eight events the one that clears 0 isn't a coin flip on noise the way eight plain 90% intervals would be.
 EVENT_FAMILY_ALPHA = 0.10
+# The same for the direction table's hit-rate differences: every label's hit rate minus its base rate, and the
+# material one where there is a material hit rate, share 1 - DIRECTION_FAMILY_ALPHA / k between them.
+DIRECTION_FAMILY_ALPHA = 0.10
 
 
 # Scored filings with a ticker and no outcome, accepted at or after an instant. Unpriceable filings
@@ -403,8 +406,8 @@ class Report:
     # None when fewer than MIN_MATERIAL_HIT of them are left. base_rate and material_base_rate are what a
     # label-blind call would score: the share of all evaluated filings (or all scored MATERIAL_SCORE+) that moved
     # the label's way.
-    # hit_diff_ci_low/high and material_hit_diff_ci_low/high are 90% bootstrap intervals for hit rate minus base
-    # rate (None where the hit rate is).
+    # hit_diff_ci_low/high and material_hit_diff_ci_low/high are bootstrap intervals for hit rate minus base
+    # rate (None where the hit rate is), drawn at direction_ci_level.
     by_direction: dict[str, dict[str, float]] = field(default_factory=dict)
     # Whether Jev's confidence means anything: filings split at the median confidence, below it ("low") and at or
     # above it ("high"). "materiality" gives each half's n, spearman and gap_ratio; "direction" gives each half's n
@@ -418,6 +421,11 @@ class Report:
     # 0 and NaN when no event has a Spearman (and in reports written before it existed, whose intervals are 90%).
     event_spearman_k: int = 0
     event_ci_level: float = float("nan")
+    # How many hit-rate differences by_direction reports (k) and the level each interval is drawn at,
+    # 1 - DIRECTION_FAMILY_ALPHA / k. 0 and NaN when no label has a hit rate (and in reports written before it
+    # existed, whose intervals are 90%).
+    direction_ci_k: int = 0
+    direction_ci_level: float = float("nan")
     # The live forward period: filings scored before their event day's close (see is_forward), the ones Jev can't
     # have seen the outcome of in training. forward_n counts them whatever their number; `forward` repeats the
     # headline metrics over just them (n, gap_ratio and gap_ci_low/high, spearman and spearman_ci_low/high,
@@ -692,7 +700,8 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
     rho_low, rho_high = bootstrap_spearman_ci(score, raw_move, seed=seed)
 
     by_event, event_k, event_level = _by_event(df, move, seed)
-    by_direction = _by_direction(df["direction"], df["abnormal_return"], df["materiality"], cap, seed)
+    by_direction, direction_k, direction_level = _by_direction(df["direction"], df["abnormal_return"],
+                                                               df["materiality"], cap, seed)
     by_confidence = _by_confidence(df, move, seed)
     # Frames built by hand (and stores read before scored_at was loaded) have no forward column: all backfill.
     forward = df["forward"].astype(bool) if "forward" in df else pd.Series(False, index=df.index)
@@ -733,6 +742,8 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
         by_confidence=by_confidence,
         event_spearman_k=event_k,
         event_ci_level=event_level,
+        direction_ci_k=direction_k,
+        direction_ci_level=direction_level,
         forward_n=int(forward.sum()),
         forward=_forward_block(df[forward], move, seed),
         random_gap_p=_permutation_p(gap_ratio, rand_gaps),
@@ -823,7 +834,7 @@ def _event_entry(g: pd.DataFrame, move: pd.Series) -> dict[str, float]:
 
 
 def _by_direction(direction: pd.Series, ar: pd.Series, materiality: pd.Series,
-                  cap: float, seed: int = 7) -> dict[str, dict[str, float]]:
+                  cap: float, seed: int = 7) -> tuple[dict[str, dict[str, float]], int, float]:
     """Mean signed abnormal return and hit rate for each direction label with MIN_GROUP or more filings, and the
     hit rate again over just the filings scored MATERIAL_SCORE or higher (once there are MIN_MATERIAL_HIT of them;
     material_n is kept below that so a reader sees why the rate is missing). Each hit rate comes with its base rate:
@@ -837,14 +848,19 @@ def _by_direction(direction: pd.Series, ar: pd.Series, materiality: pd.Series,
     The base rate is the bar a hit rate has to clear, not 50%: the share of filings that beat SPY on their event
     day drifts with the sample (dilutive financings push it down, a small-cap rally up), so a 58% hit rate for
     good is little skill if 56% of all filings rose anyway.
-    Each hit rate minus its base rate also gets a 90% bootstrap interval (hit_diff_ci_low/high and
+    Each hit rate minus its base rate also gets a bootstrap interval (hit_diff_ci_low/high and
     material_hit_diff_ci_low/high, NaN where the rate is): a few points over the base rate on a few dozen filings
-    is what a label with no skill produces.
+    is what a label with no skill produces. The intervals are family-wise over the k differences reported, each at
+    1 - DIRECTION_FAMILY_ALPHA / k, so one "material bad" interval clearing 0 among eight isn't read off noise
+    more than about one time in ten; with a single difference that is the plain 90% interval. Returns
+    by_direction, k and that level (0 and NaN when no label has a hit rate).
     """
     signed = ar.clip(lower=-cap, upper=cap) if math.isfinite(cap) else ar
     moved_all = np.sign(ar)
     is_material = materiality >= MATERIAL_SCORE
     out = {}
+    # (label, key prefix, rows the base rate is over) for each difference to bracket, so k is known first.
+    diffs: list[tuple[str, str, pd.Series | None]] = []
     for label, g in signed.groupby(direction):
         if len(g) < MIN_GROUP:
             continue
@@ -852,13 +868,10 @@ def _by_direction(direction: pd.Series, ar: pd.Series, materiality: pd.Series,
         moved = np.sign(ar.loc[g.index])
         material = materiality.loc[g.index] >= MATERIAL_SCORE
         material_n = int(material.sum())
-        nan_ci = (float("nan"), float("nan"))
-        hit_ci = material_ci = nan_ci
         if sign:
-            called, hit = direction == label, moved_all == sign
-            hit_ci = bootstrap_hit_diff_ci(called, hit, seed=seed)
+            diffs.append((label, "hit_diff_ci", None))
             if material_n >= MIN_MATERIAL_HIT:
-                material_ci = bootstrap_hit_diff_ci(called, hit, is_material, seed=seed)
+                diffs.append((label, "material_hit_diff_ci", is_material))
         out[str(label)] = {
             "n": int(len(g)),
             "mean_ar": float(g.mean()),
@@ -869,12 +882,19 @@ def _by_direction(direction: pd.Series, ar: pd.Series, materiality: pd.Series,
             "base_rate": float((moved_all == sign).mean()) if sign else float("nan"),
             "material_base_rate": (float((moved_all[is_material] == sign).mean())
                                    if sign and material_n >= MIN_MATERIAL_HIT else float("nan")),
-            "hit_diff_ci_low": hit_ci[0],
-            "hit_diff_ci_high": hit_ci[1],
-            "material_hit_diff_ci_low": material_ci[0],
-            "material_hit_diff_ci_high": material_ci[1],
+            "hit_diff_ci_low": float("nan"),
+            "hit_diff_ci_high": float("nan"),
+            "material_hit_diff_ci_low": float("nan"),
+            "material_hit_diff_ci_high": float("nan"),
         }
-    return out
+    if not diffs:
+        return out, 0, float("nan")
+    level = 1 - DIRECTION_FAMILY_ALPHA / len(diffs)
+    for label, key, within in diffs:
+        called, hit = direction == label, moved_all == DIRECTION_SIGN[label]
+        out[str(label)][f"{key}_low"], out[str(label)][f"{key}_high"] = bootstrap_hit_diff_ci(
+            called, hit, within, level=level, seed=seed)
+    return out, len(diffs), level
 
 
 def _confidence_split(conf: pd.Series) -> tuple[float, pd.Index, pd.Index] | None:
@@ -944,7 +964,7 @@ def format_report(r: Report) -> str:
         "Mean |abnormal return| by materiality score",
         *(f"  {k}: {v['mean_abs_ar']:.2%}  (n={v['n']})" for k, v in sorted(r.by_score.items())),
         *_by_event_lines(r.by_event, r.event_spearman_k),
-        *_by_direction_lines(r.by_direction),
+        *_by_direction_lines(r.by_direction, r.direction_ci_k),
         *_by_confidence_lines(r.by_confidence),
         "",
         f"Top 10% vs bottom 50%:  {r.top10_mean:.2%} vs {r.bottom50_mean:.2%}  = {fmt_metric(r.gap_ratio, '.2f', 'x')}"
@@ -1026,15 +1046,19 @@ def _event_ci_text(v: dict[str, float], label: str = "90% CI") -> str:
     return f" ({label} {low:+.2f} to {high:+.2f}{', spans 0' if low <= 0 <= high else ''})"
 
 
-def _by_direction_lines(by_direction: dict[str, dict[str, float]]) -> list[str]:
+def _by_direction_lines(by_direction: dict[str, dict[str, float]], k: int = 0) -> list[str]:
     """Signed move by direction label, in a fixed order. A good label should average a rise and a bad one a fall;
     the hit rate says how often the single filing went the way its label said, and the base rate after it how often
-    any filing did."""
+    any filing did. With more than one hit-rate difference the intervals are family-wise over the k of them (see
+    _by_direction), and the header says so; older reports keep the plain 90% labels."""
     if not by_direction:
         return []
     order = {label: i for i, label in enumerate(("good", "bad", "mixed", "neutral"))}
     labels = sorted(by_direction, key=lambda label: (order.get(label, len(order)), label))
-    lines = ["", f"By direction ({MIN_GROUP}+ filings; scored {MATERIAL_SCORE:g}+ hit rate for {MIN_MATERIAL_HIT}+)"]
+    family = f"; CIs 90% family-wise over {k} differences" if k > 1 else ""
+    label_ci = "CI" if k > 1 else "90% CI"
+    lines = ["", f"By direction ({MIN_GROUP}+ filings; scored {MATERIAL_SCORE:g}+ hit rate for {MIN_MATERIAL_HIT}+"
+             f"{family})"]
     for label in labels:
         v = by_direction[label]
         hit_text = ""
@@ -1046,18 +1070,20 @@ def _by_direction_lines(by_direction: dict[str, dict[str, float]]) -> list[str]:
                              f"{_base_text(v.get('material_base_rate'), f'all scored {MATERIAL_SCORE:g}+')})")
         lines.append(f"  {label}: {v['mean_ar']:+.2%} mean move{hit_text}  (n={v['n']})")
         if label in DIRECTION_SIGN:
-            lines.append(_hit_diff_line(v))
+            lines.append(_hit_diff_line(v, label_ci))
     return lines
 
 
-def _hit_diff_line(v: dict) -> str:
+def _hit_diff_line(v: dict, label: str = "90% CI") -> str:
     """The interval for a label's hit rate minus its base rate, and the material one when there is a material
     hit rate."""
-    text = f"    minus all filings: {_diff_ci_text(v.get('hit_diff_ci_low'), v.get('hit_diff_ci_high'), '+.0%')}"
+    def ci(key: str) -> str:
+        return _diff_ci_text(v.get(f"{key}_low"), v.get(f"{key}_high"), "+.0%", label)
+
+    text = f"    minus all filings: {ci('hit_diff_ci')}"
     material_hit = v.get("material_hit_rate")
     if material_hit is not None and math.isfinite(material_hit):
-        text += (f"; scored {MATERIAL_SCORE:g}+ minus all scored {MATERIAL_SCORE:g}+: "
-                 f"{_diff_ci_text(v.get('material_hit_diff_ci_low'), v.get('material_hit_diff_ci_high'), '+.0%')}")
+        text += f"; scored {MATERIAL_SCORE:g}+ minus all scored {MATERIAL_SCORE:g}+: {ci('material_hit_diff_ci')}"
     return text
 
 
@@ -1106,12 +1132,13 @@ def _by_confidence_lines(by_confidence: dict[str, dict]) -> list[str]:
     return lines
 
 
-def _diff_ci_text(low: float | None, high: float | None, spec: str) -> str:
+def _diff_ci_text(low: float | None, high: float | None, spec: str, label: str = "90% CI") -> str:
     """"90% CI +0.12 to +0.40", flagged when it spans 0 so it reads as no evidence either way; n/a when missing
-    (reports written before the interval, or no resample defined the difference)."""
+    (reports written before the interval, or no resample defined the difference). `label` replaces "90% CI" where
+    a header gives a family-wise level instead."""
     if low is None or high is None or not (math.isfinite(low) and math.isfinite(high)):
-        return "90% CI n/a"
-    text = f"90% CI {low:{spec}} to {high:{spec}}"
+        return f"{label} n/a"
+    text = f"{label} {low:{spec}} to {high:{spec}}"
     return text + " (no clear difference)" if low <= 0 <= high else text
 
 

@@ -1134,7 +1134,7 @@ def test_format_report_lists_directions_in_a_fixed_order():
     df.loc[df.index[:10], "direction"] = "neutral"  # 20 good left
     df["materiality"] = np.linspace(1.0, 2.9, len(df))  # nothing material, so no material hit rate
     lines = format_report(evaluate(df)).splitlines()
-    start = lines.index("By direction (5+ filings; scored 3+ hit rate for 20+)")
+    start = lines.index("By direction (5+ filings; scored 3+ hit rate for 20+; CIs 90% family-wise over 2 differences)")
     block = [line for line in lines[start + 1:start + 7] if not line.startswith("    ")]
     assert block == [
         "  good: +2.00% mean move, 100% moved that way, 50% of all did  (n=20)",
@@ -1278,8 +1278,10 @@ def test_by_direction_hit_diff_interval_is_above_zero_for_a_label_that_is_always
     df = _noise_direction()
     df["abnormal_return"] = np.where(df["direction"] == "good", 0.02, -0.02)
     df["abs_ar"] = df["abnormal_return"].abs()
+    r = evaluate(df)
+    assert r.direction_ci_k == 4  # clears 0 even at the family-wise level
     for label in ("good", "bad"):
-        v = evaluate(df).by_direction[label]
+        v = r.by_direction[label]
         assert 0 < v["hit_diff_ci_low"] <= v["hit_diff_ci_high"]
         assert 0 < v["material_hit_diff_ci_low"] <= v["material_hit_diff_ci_high"]
 
@@ -1308,9 +1310,10 @@ def test_by_direction_hit_diff_interval_is_reproducible_for_a_seed():
 def test_format_report_shows_hit_diff_interval_under_each_called_label():
     lines = format_report(evaluate(_noise_direction())).splitlines()
     i = next(i for i, line in enumerate(lines) if line.startswith("  good:"))
-    assert lines[i + 1].startswith("    minus all filings: 90% CI ")
+    assert "By direction (5+ filings; scored 3+ hit rate for 20+; CIs 90% family-wise over 4 differences)" in lines
+    assert lines[i + 1].startswith("    minus all filings: CI ")
     assert "(no clear difference)" in lines[i + 1]
-    assert "; scored 3+ minus all scored 3+: 90% CI " in lines[i + 1]
+    assert "; scored 3+ minus all scored 3+: CI " in lines[i + 1]
     few = format_report(evaluate(_material_split(n_material=10))).splitlines()
     i = next(i for i, line in enumerate(few) if line.startswith("  good:"))
     assert few[i + 1].startswith("    minus all filings: ") and "scored" not in few[i + 1]
@@ -1325,7 +1328,56 @@ def test_format_report_shows_n_a_for_a_hit_diff_interval_a_report_does_not_have(
             v.pop(k)
     lines = format_report(r).splitlines()
     i = next(i for i, line in enumerate(lines) if line.startswith("  good:"))
-    assert lines[i + 1] == "    minus all filings: 90% CI n/a; scored 3+ minus all scored 3+: 90% CI n/a"
+    assert lines[i + 1] == "    minus all filings: CI n/a; scored 3+ minus all scored 3+: CI n/a"
+    # A report written before the family-wise level has no k, and its intervals were plain 90% ones.
+    old = format_report(replace(r, direction_ci_k=0, direction_ci_level=float("nan"))).splitlines()
+    assert "By direction (5+ filings; scored 3+ hit rate for 20+)" in old
+    i = next(i for i, line in enumerate(old) if line.startswith("  good:"))
+    assert old[i + 1] == "    minus all filings: 90% CI n/a; scored 3+ minus all scored 3+: 90% CI n/a"
+
+
+def _one_called_label() -> pd.DataFrame:
+    """_noise_direction() with its bad labels made mixed and nothing material: one hit-rate difference in all."""
+    df = _noise_direction()
+    df["direction"] = df["direction"].replace({"bad": "mixed"})
+    df["materiality"] = 2.0
+    return df
+
+
+def test_direction_family_counts_every_reported_hit_rate_difference():
+    r = evaluate(_noise_direction())  # good and bad, each with a material hit rate
+    assert r.direction_ci_k == 4
+    assert r.direction_ci_level == pytest.approx(1 - 0.10 / 4)
+    few = evaluate(_material_split(n_material=10))  # good and bad, neither with a material hit rate
+    assert few.direction_ci_k == 2
+
+
+def test_a_single_hit_rate_difference_keeps_the_plain_90_interval():
+    df = _one_called_label()
+    r = evaluate(df)
+    assert r.direction_ci_k == 1 and r.direction_ci_level == pytest.approx(0.90)
+    g = df.sort_values("accession_no", kind="stable")  # evaluate's row order, which fixes each resample's draws
+    good = r.by_direction["good"]
+    assert (good["hit_diff_ci_low"], good["hit_diff_ci_high"]) == \
+        bootstrap_hit_diff_ci(g["direction"] == "good", np.sign(g["abnormal_return"]) == 1)
+    lines = format_report(r).splitlines()
+    assert "By direction (5+ filings; scored 3+ hit rate for 20+)" in lines
+    i = next(i for i, line in enumerate(lines) if line.startswith("  good:"))
+    assert lines[i + 1].startswith("    minus all filings: 90% CI ")
+
+
+def test_more_hit_rate_differences_widen_each_interval():
+    one = evaluate(_one_called_label()).by_direction["good"]
+    df = _noise_direction()
+    df["materiality"] = 2.0
+    two = evaluate(df).by_direction["good"]  # good's own rows and base rate are unchanged; bad is now called too
+    assert two["hit_diff_ci_low"] < one["hit_diff_ci_low"] and two["hit_diff_ci_high"] > one["hit_diff_ci_high"]
+
+
+def test_no_called_label_leaves_the_direction_family_undefined():
+    r = evaluate(_directed(n_good=0, n_bad=0, n_mixed=60))
+    assert r.direction_ci_k == 0 and np.isnan(r.direction_ci_level)
+    assert _strict_loads(r.to_json())["direction_ci_level"] is None
 
 
 def test_format_report_omits_by_direction_block_when_empty():
