@@ -84,6 +84,26 @@ def test_build_shows_permutation_p_next_to_the_random_baseline(conn):
     assert "random 1.00x, p=0.005" in html and "random 0.00, p=0.310" in html
 
 
+def test_build_shows_the_within_day_p_after_the_whole_sample_one(conn):
+    html = build(conn, {**REPORT, "random_gap_p": 0.004975, "day_shuffled_gap_p": 0.0901,
+                        "random_spearman_p": 0.31, "day_shuffled_spearman_p": 0.6}, NOW)
+    assert "random 1.00x, p=0.005, within-day p=0.090" in html
+    assert "random 0.00, p=0.310, within-day p=0.600" in html
+
+
+@pytest.mark.parametrize("extra", [{}, {"day_shuffled_gap_p": None, "day_shuffled_spearman_p": float("nan")}])
+def test_build_leaves_out_a_missing_or_undefined_within_day_p(extra, conn):
+    html = build(conn, {**REPORT, "random_gap_p": 0.02, "random_spearman_p": 0.03, **extra}, NOW)
+    assert "random 1.00x, p=0.020<" in html and "within-day" not in html and "nan" not in html
+
+
+def test_write_shows_the_within_day_p_from_a_real_report(conn, tmp_path):
+    report_path = tmp_path / "eval.json"
+    report_path.write_text(evaluate(_frame(signal=1.0, n=300)).to_json(), encoding="utf-8")
+    html = write(conn, tmp_path / "index.html", report_path).read_text(encoding="utf-8")
+    assert html.count(", within-day p=") == 2
+
+
 @pytest.mark.parametrize("extra", [{}, {"random_gap_p": None, "random_spearman_p": float("nan")}])
 def test_build_leaves_out_a_missing_or_undefined_permutation_p(extra, conn):
     html = build(conn, {**REPORT, **extra}, NOW)
@@ -182,6 +202,8 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "spearman": "0.21"}, "'spearman' not a number"),
     ({**REPORT, "random_gap_p": "0.03"}, "'random_gap_p' not a number"),
     ({**REPORT, "random_spearman_p": [0.5]}, "'random_spearman_p' not a number"),
+    ({**REPORT, "day_shuffled_gap_p": "0.09"}, "'day_shuffled_gap_p' not a number"),
+    ({**REPORT, "day_shuffled_spearman_p": True}, "'day_shuffled_spearman_p' not a number"),
     ({**REPORT, "random_spearman": False}, "'random_spearman' not a number"),
     ({**REPORT, "rule_lift": "1.6x"}, "'rule_lift' not a number"),
     ({**REPORT, "jev_lift_same_budget": [2.1]}, "'jev_lift_same_budget' not a number"),

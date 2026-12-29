@@ -438,6 +438,11 @@ class Report:
     # undefined (and in reports written before they existed).
     random_gap_p: float = float("nan")
     random_spearman_p: float = float("nan")
+    # The same p-values against a stricter null that shuffles scores only among filings with the same event_day
+    # (see _day_shuffled). A model that only knows which days are volatile passes the whole-sample shuffle but not
+    # this one. NaN when no event day has two or more filings (and in reports written before they existed).
+    day_shuffled_gap_p: float = float("nan")
+    day_shuffled_spearman_p: float = float("nan")
 
     def to_json(self) -> str:
         # Undefined metrics (no rule flags, all scores tied, ...) are NaN in memory. Bare NaN tokens
@@ -677,6 +682,32 @@ def _shuffled(score: pd.Series, move: pd.Series, raw_move: pd.Series, shuffles: 
     return gaps, rhos
 
 
+def _day_shuffled(score: pd.Series, move: pd.Series, raw_move: pd.Series, days: pd.Series, shuffles: int,
+                  seed: int) -> tuple[list[float], list[float]]:
+    """Like _shuffled, but each permutation moves scores only among filings with the same `days` value.
+
+    The whole-sample shuffle also breaks the link between a score and its day, so a model that scores filings higher
+    on heavy market days looks skilled against it even if it can't rank the filings within any one day, which is
+    what the daily picks and routing rely on. Days with a single filing (and rows without a day) keep their score.
+    Empty lists when no day has two or more filings: there is no within-day ranking to test.
+    """
+    values = score.to_numpy()
+    groups = [pos for pos in days.reset_index(drop=True).groupby(days.to_numpy(), sort=True).indices.values()
+              if len(pos) > 1]
+    if not groups:
+        return [], []
+    rng = np.random.default_rng(seed)
+    gaps, rhos = [], []
+    for _ in range(shuffles):
+        fake = values.copy()
+        for pos in groups:
+            fake[pos] = rng.permutation(values[pos])
+        fake_score = pd.Series(fake, index=score.index)
+        gaps.append(_gap(fake_score, move))
+        rhos.append(spearman(fake_score, raw_move))
+    return gaps, rhos
+
+
 def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
     if len(df) < MIN_OUTCOMES:
         raise NotEnoughOutcomes(len(df))
@@ -698,6 +729,7 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
     top10 = _top10(df, seed)
 
     rand_gaps, rand_rhos = _shuffled(score, move, raw_move, shuffles, seed)
+    day_gaps, day_rhos = _day_shuffled(score, move, raw_move, df["event_day"], shuffles, seed)
 
     # Compare Jev to the rule at the same alert volume: flag Jev's top-k where k = rule's count.
     flag = rule_flag(df["items"])
@@ -758,6 +790,8 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
         forward=_forward_block(df[forward], move, seed, shuffles),
         random_gap_p=_permutation_p(gap_ratio, rand_gaps),
         random_spearman_p=_permutation_p(rho, rand_rhos),
+        day_shuffled_gap_p=_permutation_p(gap_ratio, day_gaps),
+        day_shuffled_spearman_p=_permutation_p(rho, day_rhos),
     )
 
 
@@ -983,9 +1017,11 @@ def format_report(r: Report) -> str:
         *_by_confidence_lines(r.by_confidence),
         "",
         f"Top 10% vs bottom 50%:  {r.top10_mean:.2%} vs {r.bottom50_mean:.2%}  = {fmt_metric(r.gap_ratio, '.2f', 'x')}"
-        f"  ({_ci_text(r)}; random {fmt_metric(r.random_gap_ratio, '.2f', 'x')}{_p_text(r.random_gap_p)})",
+        f"  ({_ci_text(r)}; random {fmt_metric(r.random_gap_ratio, '.2f', 'x')}{_p_text(r.random_gap_p)}"
+        f"{_p_text(r.day_shuffled_gap_p, 'within-day p')})",
         f"Spearman score vs move: {fmt_metric(r.spearman, '.3f')}"
-        f"  ({_spearman_ci_text(r)}; random {fmt_metric(r.random_spearman, '.3f')}{_p_text(r.random_spearman_p)})",
+        f"  ({_spearman_ci_text(r)}; random {fmt_metric(r.random_spearman, '.3f')}{_p_text(r.random_spearman_p)}"
+        f"{_p_text(r.day_shuffled_spearman_p, 'within-day p')})",
         f"Top-{DAILY_PICKS} daily picks moving > {BIG_MOVE:.0%}: {fmt_metric(r.hit_rate_top10_daily, '.0%')}"
         f"{_vs_all_text(r.big_move_base_rate)}  ({r.top10_days} days with more than {DAILY_PICKS} filings)"
         f"{_top10_diff_text(r)}",
@@ -998,9 +1034,9 @@ def format_report(r: Report) -> str:
     return "\n".join(lines)
 
 
-def _p_text(p: float) -> str:
+def _p_text(p: float, label: str = "p") -> str:
     """", p=0.03" after a shuffled baseline, or nothing when the p-value is undefined."""
-    return f", p={p:.3f}" if math.isfinite(p) else ""
+    return f", {label}={p:.3f}" if math.isfinite(p) else ""
 
 
 def _number_or_nan(value: float | None) -> float:
