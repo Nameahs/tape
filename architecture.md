@@ -104,7 +104,7 @@ The test: do higher Jev materiality scores line up with bigger next-day stock mo
 
 **Baselines Jev has to beat.**
 
-- **Random:** shuffled scores, 200 times. Shows what no skill looks like, and the one-sided permutation p-value next to it (share of shuffles that match or beat Jev) says how unusual the gap and Spearman are at this sample size. A second, stricter p-value shuffles scores only among filings on the same event day: a model that only knows which days are volatile (heavy market days carry many big moves at once) passes the whole-sample shuffle but not this one, and ranking within a day is what the daily picks and routing use. The text report prints both (`p=0.004, within-day p=0.090`); the within-day one is undefined when no day has two or more filings.
+- **Random:** shuffled scores, 200 times. Shows what no skill looks like, and the one-sided permutation p-value next to it (share of shuffles that match or beat Jev) says how unusual the gap and Spearman are at this sample size. A second, stricter p-value shuffles scores only among filings on the same event day: a model that only knows which days are volatile (heavy market days carry many big moves at once) passes the whole-sample shuffle but not this one, and ranking within a day is what the daily picks and routing use. The text report and the dashboard's gap and rank-correlation tiles print both (`p=0.004, within-day p=0.090`); the within-day one is undefined when no day has two or more filings.
 - **Item-code rule:** flag any 8-K with items 1.01 (major agreement), 2.01 (acquisition), 2.02 (earnings) or 5.02 (executive change). This is what a programmer would write without any AI, so beating it is the real proof.
 
 **Metrics.**
