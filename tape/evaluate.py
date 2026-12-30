@@ -902,7 +902,10 @@ def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int, shuffles: int 
 
     `move` is the full sample's capped |abnormal return|: recapping at the forward rows' own 99th percentile would
     put the two gaps on different scales, and on a few dozen filings would cap little more than the largest one.
-    The permutation p-values shuffle scores among the forward filings only, so backfill rows can't move them.
+    The permutation p-values shuffle scores among the forward filings only, so backfill rows can't move them. The
+    within-day ones shuffle only among forward filings on the same event day: the forward period covers few days,
+    so a handful of heavy market days can carry most of its large moves, and scoring those days higher isn't the
+    within-day ranking the digest uses. NaN when no forward day has two or more filings.
     """
     if len(fwd) < MIN_OUTCOMES:
         return {}
@@ -911,6 +914,7 @@ def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int, shuffles: int 
     rho_low, rho_high = bootstrap_spearman_ci(score, raw, seed=seed)
     gap, rho = _gap(score, capped), spearman(score, raw)
     rand_gaps, rand_rhos = _shuffled(score, capped, raw, shuffles, seed)
+    day_gaps, day_rhos = _day_shuffled(score, capped, raw, fwd["event_day"], shuffles, seed)
     return {
         "n": int(len(fwd)),
         "gap_ratio": gap,
@@ -921,6 +925,8 @@ def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int, shuffles: int 
         "spearman_ci_low": rho_low,
         "spearman_ci_high": rho_high,
         "random_spearman_p": _permutation_p(rho, rand_rhos),
+        "day_shuffled_gap_p": _permutation_p(gap, day_gaps),
+        "day_shuffled_spearman_p": _permutation_p(rho, day_rhos),
         **_top10(fwd, seed),
     }
 
@@ -1112,10 +1118,11 @@ def _p_text(p: float, label: str = "p") -> str:
     return f", {label}={fmt_p(p)}" if math.isfinite(p) else ""
 
 
-def _shuffles_text(r: Report, p: float | None) -> str:
-    """" over 2,000 shuffles" after a printed p-value, so its resolution is on the page; nothing when `p` isn't
-    printed or the report predates the count."""
-    return f" over {r.shuffles:,} shuffles" if r.shuffles and math.isfinite(_number_or_nan(p)) else ""
+def _shuffles_text(r: Report, *ps: float | None) -> str:
+    """" over 2,000 shuffles" after the printed p-values `ps`, so their resolution is on the page; nothing when none
+    of them is printed or the report predates the count."""
+    printed = any(math.isfinite(_number_or_nan(p)) for p in ps)
+    return f" over {r.shuffles:,} shuffles" if r.shuffles and printed else ""
 
 
 def _number_or_nan(value: float | None) -> float:
@@ -1135,9 +1142,13 @@ def _forward_lines(r: Report) -> list[str]:
         "",
         title,
         f"  Top 10% vs bottom 50%: {fmt_metric(f.get('gap_ratio'), '.2f', 'x')}  ({gap_ci}"
-        f"{_p_text(_number_or_nan(f.get('random_gap_p')))}{_shuffles_text(r, f.get('random_gap_p'))})",
+        f"{_p_text(_number_or_nan(f.get('random_gap_p')))}"
+        f"{_p_text(_number_or_nan(f.get('day_shuffled_gap_p')), 'within-day p')}"
+        f"{_shuffles_text(r, f.get('random_gap_p'), f.get('day_shuffled_gap_p'))})",
         f"  Spearman score vs move: {fmt_metric(f.get('spearman'), '.3f')}  ({rho_ci}"
-        f"{_p_text(_number_or_nan(f.get('random_spearman_p')))}{_shuffles_text(r, f.get('random_spearman_p'))})",
+        f"{_p_text(_number_or_nan(f.get('random_spearman_p')))}"
+        f"{_p_text(_number_or_nan(f.get('day_shuffled_spearman_p')), 'within-day p')}"
+        f"{_shuffles_text(r, f.get('random_spearman_p'), f.get('day_shuffled_spearman_p'))})",
         f"  Top-{DAILY_PICKS} daily picks moving > {BIG_MOVE:.0%}: {fmt_metric(f.get('hit_rate_top10_daily'), '.0%')}"
         f"{_vs_all_text(f.get('big_move_base_rate', float('nan')))}  ({f.get('top10_days', 0)} days with more than "
         f"{DAILY_PICKS} filings)",
