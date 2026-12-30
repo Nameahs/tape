@@ -409,7 +409,8 @@ def _p_note(p: float | None, label: str = "p") -> str:
 def _shuffles_note(report: dict, p: float | None) -> str:
     """" over 2,000 shuffles" after a shown p-value; nothing when it isn't shown or the report predates the count."""
     n = report.get("shuffles")
-    if not (_is_number(n) and n > 0 and p is not None and _is_number(p) and math.isfinite(p)):
+    if not (isinstance(n, (int, float)) and _is_number(n) and n > 0 and isinstance(p, (int, float))
+            and _is_number(p) and math.isfinite(p)):
         return ""
     return f" over {n:,.0f} shuffles"
 
@@ -427,8 +428,9 @@ def _forward_section(report: dict) -> str:
     if not forward:
         return f"{head}{count} so far, too few to evaluate on their own yet.</p>"
     # No shuffled mean for the forward period, just how often a shuffle of its scores matches or beats Jev.
-    p_notes = tuple(_p_note(forward.get(k)).removeprefix(", ") + _shuffles_note(report, forward.get(k))
-                    for k in ("random_gap_p", "random_spearman_p"))
+    gap_note, rho_note = (_p_note(forward.get(k)).removeprefix(", ") + _shuffles_note(report, forward.get(k))
+                          for k in ("random_gap_p", "random_spearman_p"))
+    p_notes = (gap_note, rho_note)
     return (f"{head}{count}, so the move each is judged on was still to come when Jev scored it. "
             f'The cleaner test of the numbers above.</p><div class="tiles">{"".join(_headline_tiles(forward, p_notes))}'
             "</div>")

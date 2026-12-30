@@ -734,7 +734,8 @@ def _shuffle_stats(score: pd.Series, move: pd.Series, raw_move: pd.Series, draw,
     rs -= rs.mean()
     rm -= rm.mean()
     den = math.sqrt(float((rs * rs).sum() * (rm * rm).sum()))
-    gaps, rhos = [], []
+    gaps: list[float] = []
+    rhos: list[float] = []
     for start in range(0, shuffles, SHUFFLE_BATCH):
         idx = np.stack([draw() for _ in range(min(SHUFFLE_BATCH, shuffles - start))])
         gaps.extend(_batch_gaps(values[idx], m).tolist())
