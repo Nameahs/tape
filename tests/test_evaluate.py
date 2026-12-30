@@ -18,6 +18,7 @@ from tape.evaluate import (
     MIN_GROUP,
     MIN_MATERIAL_HIT,
     MIN_OUTCOMES,
+    SHUFFLE_BATCH,
     UNPRICED_SQL,
     NotEnoughOutcomes,
     PricesUnavailable,
@@ -26,6 +27,7 @@ from tape.evaluate import (
     _percentile_ci,
     _permutation_p,
     _row_spearman,
+    _shuffled,
     bootstrap_gap_ci,
     bootstrap_hit_diff_ci,
     bootstrap_lift_diff_ci,
@@ -615,6 +617,45 @@ def test_day_shuffle_leaves_single_filing_days_and_their_scores_alone():
         fake[pos] = rng.permutation(fake[pos])
     expected = _gap(pd.Series(fake, index=score.index), df["abs_ar"])
     assert _day_shuffled(score, df["abs_ar"], df["abs_ar"], df["event_day"], 1, seed=1)[0] == [expected]
+
+
+@pytest.mark.parametrize("ties", [False, True])
+def test_shuffled_matches_scoring_each_permutation_on_its_own(ties):
+    # The batched gap and rank-correlation must be what _gap and spearman give on each permuted score vector,
+    # tie handling included (integer scores tie heavily), across more than one batch of shuffles.
+    df = _frame(signal=1.0, n=120)
+    score = np.floor(df["materiality"]) if ties else df["materiality"]
+    capped = df["abs_ar"].clip(upper=df["abs_ar"].quantile(0.9))
+    rng = np.random.default_rng(3)
+    expected_gaps, expected_rhos = [], []
+    for _ in range(SHUFFLE_BATCH + 7):
+        fake = pd.Series(rng.permutation(score.to_numpy()), index=score.index)
+        expected_gaps.append(_gap(fake, capped))
+        expected_rhos.append(spearman(fake, df["abs_ar"]))
+    gaps, rhos = _shuffled(score, capped, df["abs_ar"], SHUFFLE_BATCH + 7, seed=3)
+    assert gaps == pytest.approx(expected_gaps, rel=1e-12)
+    assert rhos == pytest.approx(expected_rhos, rel=1e-9)
+
+
+def test_shuffled_spearman_is_undefined_when_every_score_ties():
+    df = _frame(signal=0.0, n=40)
+    rhos = _shuffled(pd.Series(3.0, index=df.index), df["abs_ar"], df["abs_ar"], 5, seed=1)[1]
+    assert all(math.isnan(v) for v in rhos)
+
+
+def test_day_shuffled_spearman_matches_scoring_each_permutation_on_its_own():
+    df = _frame(signal=1.0, n=90)
+    score, days = np.floor(df["materiality"]), df["event_day"].to_numpy()
+    rng = np.random.default_rng(5)
+    expected = []
+    for _ in range(4):
+        fake = score.to_numpy().copy()
+        for d in sorted(set(days)):
+            pos = np.flatnonzero(days == d)
+            fake[pos] = rng.permutation(score.to_numpy()[pos])
+        expected.append(spearman(pd.Series(fake, index=score.index), df["abs_ar"]))
+    rhos = _day_shuffled(score, df["abs_ar"], df["abs_ar"], df["event_day"], 4, seed=5)[1]
+    assert rhos == pytest.approx(expected, rel=1e-9)
 
 
 def test_within_day_p_is_undefined_when_no_day_has_two_filings():

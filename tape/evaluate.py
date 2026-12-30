@@ -692,6 +692,49 @@ def winsorize(move: pd.Series, pct: float = WINSOR_PCT) -> tuple[pd.Series, floa
     return move.clip(upper=cap), cap, over
 
 
+SHUFFLE_BATCH = 250  # permutations scored per matrix, so 2,000 shuffles of a few thousand rows stay a few MB
+
+
+def _batch_gaps(fake: np.ndarray, move: np.ndarray) -> np.ndarray:
+    """`_gap` for each row of `fake` (a matrix of permuted scores) against the same `move`.
+
+    The same cut as `_gap`: a stable sort highest first, so tied scores keep their row order, and NaN where the
+    bottom half's mean is zero.
+    """
+    n = fake.shape[1]
+    order = np.argsort(-fake, axis=1, kind="stable")
+    ranked = move[order]
+    top = ranked[:, : max(1, n // 10)].mean(axis=1)
+    bottom = ranked[:, n // 2:].mean(axis=1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(bottom != 0, top / bottom, np.nan)
+
+
+def _shuffle_stats(score: pd.Series, move: pd.Series, raw_move: pd.Series, draw,
+                   shuffles: int) -> tuple[list[float], list[float]]:
+    """The gap (on `move`) and Spearman (on `raw_move`) for `shuffles` rearrangements of `score`, each given by
+    `draw()` as an array of row positions.
+
+    Scored SHUFFLE_BATCH at a time: one pandas sort and rank correlation per shuffle made a few thousand shuffles
+    take seconds. A rearrangement of the scores rearranges their (average, tie-aware) ranks the same way, so the
+    ranks are computed once and each shuffle's Spearman is a dot product, matching `spearman` on the shuffled
+    scores; it is NaN when either side is constant.
+    """
+    values = score.to_numpy(dtype=float)
+    m = move.to_numpy(dtype=float)
+    rs = score.rank().to_numpy(dtype=float, copy=True)
+    rm = raw_move.rank().to_numpy(dtype=float, copy=True)
+    rs -= rs.mean()
+    rm -= rm.mean()
+    den = math.sqrt(float((rs * rs).sum() * (rm * rm).sum()))
+    gaps, rhos = [], []
+    for start in range(0, shuffles, SHUFFLE_BATCH):
+        idx = np.stack([draw() for _ in range(min(SHUFFLE_BATCH, shuffles - start))])
+        gaps.extend(_batch_gaps(values[idx], m).tolist())
+        rhos.extend((rs[idx] @ rm / den).tolist() if den > 0 else [float("nan")] * len(idx))
+    return gaps, rhos
+
+
 def _shuffled(score: pd.Series, move: pd.Series, raw_move: pd.Series, shuffles: int,
               seed: int) -> tuple[list[float], list[float]]:
     """The gap (on the capped `move`) and the Spearman (on `raw_move`) for `shuffles` permutations of `score`.
@@ -699,12 +742,8 @@ def _shuffled(score: pd.Series, move: pd.Series, raw_move: pd.Series, shuffles: 
     Its own generator per call, so the shuffles of one set of rows don't depend on what else was drawn first.
     """
     rng = np.random.default_rng(seed)
-    gaps, rhos = [], []
-    for _ in range(shuffles):
-        fake = pd.Series(rng.permutation(score.to_numpy()), index=score.index)
-        gaps.append(_gap(fake, move))
-        rhos.append(spearman(fake, raw_move))
-    return gaps, rhos
+    n = len(score)
+    return _shuffle_stats(score, move, raw_move, lambda: rng.permutation(n), shuffles)
 
 
 def _day_shuffled(score: pd.Series, move: pd.Series, raw_move: pd.Series, days: pd.Series, shuffles: int,
@@ -722,15 +761,15 @@ def _day_shuffled(score: pd.Series, move: pd.Series, raw_move: pd.Series, days: 
     if not groups:
         return [], []
     rng = np.random.default_rng(seed)
-    gaps, rhos = [], []
-    for _ in range(shuffles):
-        fake = values.copy()
+    identity = np.arange(len(values))
+
+    def draw() -> np.ndarray:
+        idx = identity.copy()
         for pos in groups:
-            fake[pos] = rng.permutation(values[pos])
-        fake_score = pd.Series(fake, index=score.index)
-        gaps.append(_gap(fake_score, move))
-        rhos.append(spearman(fake_score, raw_move))
-    return gaps, rhos
+            idx[pos] = rng.permutation(pos)
+        return idx
+
+    return _shuffle_stats(score, move, raw_move, draw, shuffles)
 
 
 def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
