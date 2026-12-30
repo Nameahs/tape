@@ -23,7 +23,8 @@ SCORE_BUCKETS = ("1", "2", "3", "4", "5")
 # What the forward-period tiles format from the report's `forward` block; _report_problem checks each.
 FORWARD_METRICS = ("gap_ratio", "gap_ci_low", "gap_ci_high", "spearman", "spearman_ci_low", "spearman_ci_high",
                    "hit_rate_top10_daily", "big_move_base_rate", "top10_days", "hit_rate_top10_diff_ci_low",
-                   "hit_rate_top10_diff_ci_high", "random_gap_p", "random_spearman_p")
+                   "hit_rate_top10_diff_ci_high", "random_gap_p", "random_spearman_p", "day_shuffled_gap_p",
+                   "day_shuffled_spearman_p")
 # The 24 hours' filings, both seeking on idx_filings_accepted_jd (keep the exact julianday(f.accepted_at)
 # expression); tests check the plans. The recent table sorts only that window's rows.
 RECENT_SQL = """
@@ -415,6 +416,15 @@ def _shuffles_note(report: dict, p: float | None) -> str:
     return f" over {n:,.0f} shuffles"
 
 
+def _forward_p_note(report: dict, forward: dict, metric: str) -> str:
+    """"p=0.120, within-day p=0.300 over 2,000 shuffles" for the forward `metric` ("gap" or "spearman"), leaving out
+    either p-value when it is undefined or, in older reports, absent."""
+    whole, day = forward.get(f"random_{metric}_p"), forward.get(f"day_shuffled_{metric}_p")
+    note = (_p_note(whole) + _p_note(day, "within-day p")).removeprefix(", ")
+    shown = next((p for p in (whole, day) if _p_note(p)), None)
+    return note + _shuffles_note(report, shown)
+
+
 def _forward_section(report: dict) -> str:
     """The live forward period as its own row of tiles: filings scored before their event day's close, the clean
     test of whether Jev ranks news it can't have seen. Its size alone while it is too small to evaluate; nothing
@@ -427,9 +437,9 @@ def _forward_section(report: dict) -> str:
     forward = report.get("forward")
     if not forward:
         return f"{head}{count} so far, too few to evaluate on their own yet.</p>"
-    # No shuffled mean for the forward period, just how often a shuffle of its scores matches or beats Jev.
-    gap_note, rho_note = (_p_note(forward.get(k)).removeprefix(", ") + _shuffles_note(report, forward.get(k))
-                          for k in ("random_gap_p", "random_spearman_p"))
+    # No shuffled mean for the forward period, just how often a shuffle of its scores (over all forward filings,
+    # then within each forward day) matches or beats Jev.
+    gap_note, rho_note = (_forward_p_note(report, forward, metric) for metric in ("gap", "spearman"))
     p_notes = (gap_note, rho_note)
     return (f"{head}{count}, so the move each is judged on was still to come when Jev scored it. "
             f'The cleaner test of the numbers above.</p><div class="tiles">{"".join(_headline_tiles(forward, p_notes))}'
