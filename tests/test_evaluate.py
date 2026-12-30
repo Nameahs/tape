@@ -1873,6 +1873,37 @@ def test_fold_same_day_breaks_score_ties_by_accession_whatever_the_row_order():
         assert folded == 2 and kept["accession_no"].tolist() == ["a1"]
 
 
+def _items_rows(rows):
+    """Like _day_rows, from (accession_no, ticker, event_day, materiality, items) tuples."""
+    df = _day_rows([(a, t, d, m, "other") for a, t, d, m, _ in rows])
+    return df.assign(items=[i for *_, i in rows])
+
+
+def test_fold_same_day_keeps_the_union_of_item_codes_for_the_rule():
+    # Jev scored the 8.01 press release above the 2.02 earnings filing; the rule must still see the 2.02.
+    df = _items_rows([("a1", "ABC", "2026-10-06", 4.0, "8.01,9.01"), ("a2", "ABC", "2026-10-06", 2.0, "2.02,9.01")])
+    kept, folded = fold_same_day(df)
+    assert folded == 1
+    assert kept[["accession_no", "items"]].values.tolist() == [["a1", "2.02,8.01,9.01"]]
+    assert rule_flag(kept["items"]).tolist() == [True]
+
+
+def test_fold_same_day_item_union_is_order_independent_and_deduplicated():
+    rows = [("a1", "ABC", "2026-10-06", 3.0, "9.01,5.02"), ("a2", "ABC", "2026-10-06", 1.0, "5.02,1.01"),
+            ("a3", "ABC", "2026-10-06", 2.0, "")]
+    for order in (rows, rows[::-1], [rows[1], rows[2], rows[0]]):
+        kept, _ = fold_same_day(_items_rows(order))
+        assert kept["items"].tolist() == ["1.01,5.02,9.01"]
+
+
+def test_fold_same_day_leaves_a_single_filing_company_days_items_alone():
+    df = _items_rows([("a1", "ABC", "2026-10-06", 3.0, "9.01,2.02"), ("a2", "XYZ", "2026-10-06", 1.0, "5.02"),
+                      ("a3", "XYZ", "2026-10-06", 2.0, None)])
+    kept, folded = fold_same_day(df)
+    assert folded == 1
+    assert dict(zip(kept["accession_no"], kept["items"], strict=True)) == {"a1": "9.01,2.02", "a3": "5.02"}
+
+
 def test_fold_same_day_on_an_empty_frame():
     kept, folded = fold_same_day(_day_rows([]))
     assert kept.empty and folded == 0
