@@ -308,12 +308,37 @@ def fold_same_day(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
     filer more, narrow every bootstrap interval and can credit one move to a high and a low score at once. The row
     kept is the most material one, what a reader going down Jev's ranking would have opened first, with its own
     event, direction and confidences; ties go to the lower accession number so the choice doesn't depend on row order.
+
+    The kept row's `items` become the union of the item codes filed that company-day. The rule baseline reads them,
+    and a programmer watching every filing would have seen a 2.02 even when Jev scored the company's other 8-K
+    higher; keeping only the survivor's items would let Jev's ranking decide what the rule gets to flag.
     """
     if df.empty:
         return df, 0
     ranked = df.sort_values(["materiality", "accession_no"], ascending=[False, True], kind="stable")
     kept = ranked.drop_duplicates(["ticker", "event_day"], keep="first")
+    if "items" in df.columns and len(kept) < len(df):
+        kept = kept.copy()
+        groups = df.groupby(["ticker", "event_day"], sort=False)["items"]
+        sizes = groups.size()
+        unions = groups.agg(_union_items)
+        keys = list(zip(kept["ticker"], kept["event_day"], strict=True))
+        kept["items"] = [unions[k] if sizes[k] > 1 else own for k, own in zip(keys, kept["items"], strict=True)]
     return kept.sort_index(), len(df) - len(kept)
+
+
+def _item_key(code: str) -> tuple:
+    """Sort key putting item codes in numeric order (2.02 before 10.01), anything unparseable after, by text."""
+    parts = code.split(".")
+    if all(p.isdigit() for p in parts):
+        return (0, tuple(int(p) for p in parts), code)
+    return (1, (), code)
+
+
+def _union_items(values: pd.Series) -> str:
+    """The distinct item codes across a company-day's filings, in numeric order and comma-joined like the store."""
+    codes = {c.strip() for v in values.dropna() for c in str(v).split(",") if c.strip()}
+    return ",".join(sorted(codes, key=_item_key))
 
 
 def spearman(x: pd.Series, y: pd.Series) -> float:
