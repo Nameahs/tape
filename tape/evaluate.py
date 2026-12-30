@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 
 from tape.config import ConfigError
-from tape.fmt import fmt_metric
+from tape.fmt import fmt_metric, fmt_p
 from tape.holidays import nyse_sessions
 
 log = logging.getLogger(__name__)
@@ -468,6 +468,9 @@ class Report:
     # this one. NaN when no event day has two or more filings (and in reports written before they existed).
     day_shuffled_gap_p: float = float("nan")
     day_shuffled_spearman_p: float = float("nan")
+    # How many shuffles each baseline above (and the forward block's) draws, so a reader can tell how finely its
+    # p-values resolve: the smallest is 1 / (1 + shuffles). 0 in reports written before it was recorded.
+    shuffles: int = 0
 
     def to_json(self) -> str:
         # Undefined metrics (no rule flags, all scores tied, ...) are NaN in memory. Bare NaN tokens
@@ -692,6 +695,10 @@ def winsorize(move: pd.Series, pct: float = WINSOR_PCT) -> tuple[pd.Series, floa
     return move.clip(upper=cap), cap, over
 
 
+# Shuffles per permutation baseline. At 2,000 the p-values' own Monte Carlo error is about 0.005 near p = 0.05
+# (it was 0.015 at 200, as large as the gaps between printed p-values) and the smallest is 1/2,001, which leaves
+# room for the family-wise corrections that divide alpha further.
+SHUFFLES = 2000
 SHUFFLE_BATCH = 250  # permutations scored per matrix, so 2,000 shuffles of a few thousand rows stay a few MB
 
 
@@ -772,7 +779,7 @@ def _day_shuffled(score: pd.Series, move: pd.Series, raw_move: pd.Series, days: 
     return _shuffle_stats(score, move, raw_move, draw, shuffles)
 
 
-def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
+def evaluate(df: pd.DataFrame, shuffles: int = SHUFFLES, seed: int = 7) -> Report:
     if len(df) < MIN_OUTCOMES:
         raise NotEnoughOutcomes(len(df))
     # A fixed row order, so the tie-breaking in the cuts below (and the shuffled baseline) doesn't
@@ -856,6 +863,7 @@ def evaluate(df: pd.DataFrame, shuffles: int = 200, seed: int = 7) -> Report:
         random_spearman_p=_permutation_p(rho, rand_rhos),
         day_shuffled_gap_p=_permutation_p(gap_ratio, day_gaps),
         day_shuffled_spearman_p=_permutation_p(rho, day_rhos),
+        shuffles=shuffles,
     )
 
 
@@ -888,7 +896,7 @@ def _top10(df: pd.DataFrame, seed: int) -> dict[str, float]:
     }
 
 
-def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int, shuffles: int = 200) -> dict[str, float]:
+def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int, shuffles: int = SHUFFLES) -> dict[str, float]:
     """The headline metrics over the forward-period rows `fwd`, or {} below MIN_OUTCOMES of them.
 
     `move` is the full sample's capped |abnormal return|: recapping at the forward rows' own 99th percentile would
@@ -1082,10 +1090,10 @@ def format_report(r: Report) -> str:
         "",
         f"Top 10% vs bottom 50%:  {r.top10_mean:.2%} vs {r.bottom50_mean:.2%}  = {fmt_metric(r.gap_ratio, '.2f', 'x')}"
         f"  ({_ci_text(r)}; random {fmt_metric(r.random_gap_ratio, '.2f', 'x')}{_p_text(r.random_gap_p)}"
-        f"{_p_text(r.day_shuffled_gap_p, 'within-day p')})",
+        f"{_p_text(r.day_shuffled_gap_p, 'within-day p')}{_shuffles_text(r, r.random_gap_p)})",
         f"Spearman score vs move: {fmt_metric(r.spearman, '.3f')}"
         f"  ({_spearman_ci_text(r)}; random {fmt_metric(r.random_spearman, '.3f')}{_p_text(r.random_spearman_p)}"
-        f"{_p_text(r.day_shuffled_spearman_p, 'within-day p')})",
+        f"{_p_text(r.day_shuffled_spearman_p, 'within-day p')}{_shuffles_text(r, r.random_spearman_p)})",
         f"Top-{DAILY_PICKS} daily picks moving > {BIG_MOVE:.0%}: {fmt_metric(r.hit_rate_top10_daily, '.0%')}"
         f"{_vs_all_text(r.big_move_base_rate)}  ({r.top10_days} days with more than {DAILY_PICKS} filings)"
         f"{_top10_diff_text(r)}",
@@ -1100,7 +1108,13 @@ def format_report(r: Report) -> str:
 
 def _p_text(p: float, label: str = "p") -> str:
     """", p=0.03" after a shuffled baseline, or nothing when the p-value is undefined."""
-    return f", {label}={p:.3f}" if math.isfinite(p) else ""
+    return f", {label}={fmt_p(p)}" if math.isfinite(p) else ""
+
+
+def _shuffles_text(r: Report, p: float | None) -> str:
+    """" over 2,000 shuffles" after a printed p-value, so its resolution is on the page; nothing when `p` isn't
+    printed or the report predates the count."""
+    return f" over {r.shuffles:,} shuffles" if r.shuffles and math.isfinite(_number_or_nan(p)) else ""
 
 
 def _number_or_nan(value: float | None) -> float:
@@ -1120,9 +1134,9 @@ def _forward_lines(r: Report) -> list[str]:
         "",
         title,
         f"  Top 10% vs bottom 50%: {fmt_metric(f.get('gap_ratio'), '.2f', 'x')}  ({gap_ci}"
-        f"{_p_text(_number_or_nan(f.get('random_gap_p')))})",
+        f"{_p_text(_number_or_nan(f.get('random_gap_p')))}{_shuffles_text(r, f.get('random_gap_p'))})",
         f"  Spearman score vs move: {fmt_metric(f.get('spearman'), '.3f')}  ({rho_ci}"
-        f"{_p_text(_number_or_nan(f.get('random_spearman_p')))})",
+        f"{_p_text(_number_or_nan(f.get('random_spearman_p')))}{_shuffles_text(r, f.get('random_spearman_p'))})",
         f"  Top-{DAILY_PICKS} daily picks moving > {BIG_MOVE:.0%}: {fmt_metric(f.get('hit_rate_top10_daily'), '.0%')}"
         f"{_vs_all_text(f.get('big_move_base_rate', float('nan')))}  ({f.get('top10_days', 0)} days with more than "
         f"{DAILY_PICKS} filings)",

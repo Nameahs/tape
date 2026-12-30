@@ -91,6 +91,22 @@ def test_build_shows_the_within_day_p_after_the_whole_sample_one(conn):
     assert "random 0.00, p=0.310, within-day p=0.600" in html
 
 
+def test_build_says_how_many_shuffles_the_p_values_are_over(conn):
+    html = build(conn, {**REPORT, "random_gap_p": 0.0004998, "random_spearman_p": 0.31, "shuffles": 2000}, NOW)
+    assert "random 1.00x, p=0.0005 over 2,000 shuffles" in html
+    assert "random 0.00, p=0.310 over 2,000 shuffles" in html
+
+
+@pytest.mark.parametrize("extra", [{}, {"shuffles": 0}, {"shuffles": None}])
+def test_build_leaves_out_the_shuffle_count_when_unknown(extra, conn):
+    html = build(conn, {**REPORT, "random_gap_p": 0.02, "random_spearman_p": 0.03, **extra}, NOW)
+    assert "p=0.020<" in html and "shuffles" not in html
+
+
+def test_build_leaves_out_the_shuffle_count_without_a_p_value(conn):
+    assert "shuffles" not in build(conn, {**REPORT, "shuffles": 2000}, NOW)
+
+
 @pytest.mark.parametrize("extra", [{}, {"day_shuffled_gap_p": None, "day_shuffled_spearman_p": float("nan")}])
 def test_build_leaves_out_a_missing_or_undefined_within_day_p(extra, conn):
     html = build(conn, {**REPORT, "random_gap_p": 0.02, "random_spearman_p": 0.03, **extra}, NOW)
@@ -203,6 +219,7 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "random_gap_p": "0.03"}, "'random_gap_p' not a number"),
     ({**REPORT, "random_spearman_p": [0.5]}, "'random_spearman_p' not a number"),
     ({**REPORT, "day_shuffled_gap_p": "0.09"}, "'day_shuffled_gap_p' not a number"),
+    ({**REPORT, "shuffles": "2000"}, "'shuffles' not a number"),
     ({**REPORT, "day_shuffled_spearman_p": True}, "'day_shuffled_spearman_p' not a number"),
     ({**REPORT, "random_spearman": False}, "'random_spearman' not a number"),
     ({**REPORT, "rule_lift": "1.6x"}, "'rule_lift' not a number"),
@@ -859,4 +876,4 @@ def test_build_shows_forward_p_from_a_real_report(conn, tmp_path):
     path = tmp_path / "eval.json"
     path.write_text(evaluate(df).to_json())
     forward = write(conn, tmp_path / "dash.html", path).read_text().split("<h3>Live forward period</h3>")[1]
-    assert "x, p=0.005" in forward
+    assert "x, p=0.0005 over 2,000 shuffles" in forward
