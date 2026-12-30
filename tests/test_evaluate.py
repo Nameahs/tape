@@ -1,5 +1,6 @@
 import json
 import math
+import time as time_module
 import tracemalloc
 import warnings
 from dataclasses import replace
@@ -18,6 +19,7 @@ from tape.evaluate import (
     MIN_GROUP,
     MIN_MATERIAL_HIT,
     MIN_OUTCOMES,
+    SHUFFLE_BATCH,
     UNPRICED_SQL,
     NotEnoughOutcomes,
     PricesUnavailable,
@@ -26,6 +28,7 @@ from tape.evaluate import (
     _percentile_ci,
     _permutation_p,
     _row_spearman,
+    _shuffled,
     bootstrap_gap_ci,
     bootstrap_hit_diff_ci,
     bootstrap_lift_diff_ci,
@@ -535,6 +538,35 @@ def test_perfect_ranking_gets_the_smallest_permutation_p():
     r = evaluate(df, shuffles=200)
     assert r.random_gap_p == pytest.approx(1 / 201)
     assert r.random_spearman_p == pytest.approx(1 / 201)
+    assert r.shuffles == 200
+
+
+def test_default_shuffles_resolve_p_down_to_one_in_2001():
+    df = _frame(signal=0.0, n=200)
+    df["materiality"] = df["abs_ar"].rank().to_numpy()
+    r = evaluate(df)
+    assert r.shuffles == 2000 and json.loads(r.to_json())["shuffles"] == 2000
+    for p in (r.random_gap_p, r.random_spearman_p, r.day_shuffled_gap_p, r.day_shuffled_spearman_p):
+        assert p == pytest.approx(1 / 2001)
+    # Printed with the extra decimal it needs rather than as an impossible 0.000.
+    assert "p=0.0005, within-day p=0.0005 over 2,000 shuffles)" in format_report(r)
+
+
+def test_shuffled_means_center_on_no_skill_at_the_default_count():
+    # More shuffles tighten the baseline around what no skill looks like rather than moving it.
+    r = evaluate(_frame(signal=2.0, n=400))
+    assert r.random_spearman == pytest.approx(0, abs=0.01)
+    assert r.random_gap_ratio == pytest.approx(1, abs=0.05)
+
+
+def test_default_shuffles_stay_fast_on_a_large_frame():
+    # 2,000 whole-sample and 2,000 within-day shuffles of 5,000 rows took about 8s scored one shuffle at a time.
+    df = _frame(signal=1.0, n=5000)
+    score, move = df["materiality"], df["abs_ar"]
+    start = time_module.perf_counter()
+    _shuffled(score, move, move, 2000, seed=7)
+    _day_shuffled(score, move, move, df["event_day"], 2000, seed=7)
+    assert time_module.perf_counter() - start < 4
 
 
 def test_unrelated_scores_get_a_permutation_p_away_from_zero():
@@ -565,7 +597,7 @@ def test_format_report_prints_the_permutation_p_next_to_the_random_baseline():
     r = replace(evaluate(_frame(signal=0.0)), random_gap_p=0.0299, random_spearman_p=0.5,
                 day_shuffled_gap_p=nan, day_shuffled_spearman_p=nan)
     text = format_report(r)
-    assert ", p=0.030)" in text and ", p=0.500)" in text
+    assert ", p=0.030 over 2,000 shuffles)" in text and ", p=0.500 over 2,000 shuffles)" in text
 
 
 def _day_volatility_frame(days: int = 40, per_day: int = 10, seed: int = 5) -> pd.DataFrame:
@@ -617,6 +649,45 @@ def test_day_shuffle_leaves_single_filing_days_and_their_scores_alone():
     assert _day_shuffled(score, df["abs_ar"], df["abs_ar"], df["event_day"], 1, seed=1)[0] == [expected]
 
 
+@pytest.mark.parametrize("ties", [False, True])
+def test_shuffled_matches_scoring_each_permutation_on_its_own(ties):
+    # The batched gap and rank-correlation must be what _gap and spearman give on each permuted score vector,
+    # tie handling included (integer scores tie heavily), across more than one batch of shuffles.
+    df = _frame(signal=1.0, n=120)
+    score = np.floor(df["materiality"]) if ties else df["materiality"]
+    capped = df["abs_ar"].clip(upper=df["abs_ar"].quantile(0.9))
+    rng = np.random.default_rng(3)
+    expected_gaps, expected_rhos = [], []
+    for _ in range(SHUFFLE_BATCH + 7):
+        fake = pd.Series(rng.permutation(score.to_numpy()), index=score.index)
+        expected_gaps.append(_gap(fake, capped))
+        expected_rhos.append(spearman(fake, df["abs_ar"]))
+    gaps, rhos = _shuffled(score, capped, df["abs_ar"], SHUFFLE_BATCH + 7, seed=3)
+    assert gaps == pytest.approx(expected_gaps, rel=1e-12)
+    assert rhos == pytest.approx(expected_rhos, rel=1e-9)
+
+
+def test_shuffled_spearman_is_undefined_when_every_score_ties():
+    df = _frame(signal=0.0, n=40)
+    rhos = _shuffled(pd.Series(3.0, index=df.index), df["abs_ar"], df["abs_ar"], 5, seed=1)[1]
+    assert all(math.isnan(v) for v in rhos)
+
+
+def test_day_shuffled_spearman_matches_scoring_each_permutation_on_its_own():
+    df = _frame(signal=1.0, n=90)
+    score, days = np.floor(df["materiality"]), df["event_day"].to_numpy()
+    rng = np.random.default_rng(5)
+    expected = []
+    for _ in range(4):
+        fake = score.to_numpy().copy()
+        for d in sorted(set(days)):
+            pos = np.flatnonzero(days == d)
+            fake[pos] = rng.permutation(score.to_numpy()[pos])
+        expected.append(spearman(pd.Series(fake, index=score.index), df["abs_ar"]))
+    rhos = _day_shuffled(score, df["abs_ar"], df["abs_ar"], df["event_day"], 4, seed=5)[1]
+    assert rhos == pytest.approx(expected, rel=1e-9)
+
+
 def test_within_day_p_is_undefined_when_no_day_has_two_filings():
     df = _frame(signal=1.0, n=40)
     df["event_day"] = [f"2026-{1 + i // 28:02d}-{1 + i % 28:02d}" for i in range(40)]
@@ -630,7 +701,8 @@ def test_format_report_prints_the_within_day_p_after_the_whole_sample_one():
     r = replace(evaluate(_frame(signal=0.0)), random_gap_p=0.004, day_shuffled_gap_p=0.0901,
                 random_spearman_p=0.5, day_shuffled_spearman_p=0.61)
     text = format_report(r)
-    assert ", p=0.004, within-day p=0.090)" in text and ", p=0.500, within-day p=0.610)" in text
+    assert ", p=0.004, within-day p=0.090 over 2,000 shuffles)" in text
+    assert ", p=0.500, within-day p=0.610 over 2,000 shuffles)" in text
 
 
 def test_score_buckets_round_halves_up():
@@ -1962,7 +2034,7 @@ def test_forward_lines_print_the_permutation_p():
     r = evaluate(df)
     r.forward.update(random_gap_p=0.1204, random_spearman_p=0.0101)
     forward = format_report(r).split("Live forward period")[1]
-    assert ", p=0.120)" in forward and ", p=0.010)" in forward
+    assert ", p=0.120 over 2,000 shuffles)" in forward and ", p=0.010 over 2,000 shuffles)" in forward
     assert _strict_loads(evaluate(df).to_json())["forward"]["random_spearman_p"] is not None
 
 

@@ -12,7 +12,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from tape.files import write_atomic
-from tape.fmt import fmt_metric
+from tape.fmt import fmt_metric, fmt_p
 from tape.stats import LAST_PASS_SQL, describe_age, pass_is_stale
 
 log = logging.getLogger(__name__)
@@ -403,7 +403,16 @@ def _headline_tiles(m: dict, random: tuple[str, str] | None = None) -> list[str]
 def _p_note(p: float | None, label: str = "p") -> str:
     """", p=0.030" after a shuffled-baseline note; nothing when the p-value is undefined or, in reports written
     before it was recorded, absent."""
-    return f", {label}={p:.3f}" if p is not None and math.isfinite(p) else ""
+    return f", {label}={fmt_p(p)}" if p is not None and math.isfinite(p) else ""
+
+
+def _shuffles_note(report: dict, p: float | None) -> str:
+    """" over 2,000 shuffles" after a shown p-value; nothing when it isn't shown or the report predates the count."""
+    n = report.get("shuffles")
+    if not (isinstance(n, (int, float)) and _is_number(n) and n > 0 and isinstance(p, (int, float))
+            and _is_number(p) and math.isfinite(p)):
+        return ""
+    return f" over {n:,.0f} shuffles"
 
 
 def _forward_section(report: dict) -> str:
@@ -419,8 +428,9 @@ def _forward_section(report: dict) -> str:
     if not forward:
         return f"{head}{count} so far, too few to evaluate on their own yet.</p>"
     # No shuffled mean for the forward period, just how often a shuffle of its scores matches or beats Jev.
-    p_notes = (_p_note(forward.get("random_gap_p")).removeprefix(", "),
-               _p_note(forward.get("random_spearman_p")).removeprefix(", "))
+    gap_note, rho_note = (_p_note(forward.get(k)).removeprefix(", ") + _shuffles_note(report, forward.get(k))
+                          for k in ("random_gap_p", "random_spearman_p"))
+    p_notes = (gap_note, rho_note)
     return (f"{head}{count}, so the move each is judged on was still to come when Jev scored it. "
             f'The cleaner test of the numbers above.</p><div class="tiles">{"".join(_headline_tiles(forward, p_notes))}'
             "</div>")
@@ -524,9 +534,11 @@ def build(conn: sqlite3.Connection, report: dict | None, now: datetime | None = 
     if report:
         tiles.extend(_headline_tiles(report, (
             f"random {fmt_metric(report.get('random_gap_ratio'), '.2f', 'x')}{_p_note(report.get('random_gap_p'))}"
-            f"{_p_note(report.get('day_shuffled_gap_p'), 'within-day p')}",
+            f"{_p_note(report.get('day_shuffled_gap_p'), 'within-day p')}"
+            f"{_shuffles_note(report, report.get('random_gap_p'))}",
             f"random {fmt_metric(report.get('random_spearman'), '.2f')}{_p_note(report.get('random_spearman_p'))}"
-            f"{_p_note(report.get('day_shuffled_spearman_p'), 'within-day p')}",
+            f"{_p_note(report.get('day_shuffled_spearman_p'), 'within-day p')}"
+            f"{_shuffles_note(report, report.get('random_spearman_p'))}",
         )))
         by_score = report["by_score"]
         # Same buckets and order as the chart; build() can be handed a report that never went through
@@ -619,7 +631,7 @@ def _report_problem(report: dict) -> str | None:
                 "spearman_ci_low", "spearman_ci_high", "rule_lift", "jev_lift_same_budget",
                 "lift_diff_ci_low", "lift_diff_ci_high", "hit_rate_top10_daily", "big_move_base_rate", "top10_days",
                 "hit_rate_top10_diff_ci_low", "hit_rate_top10_diff_ci_high", "event_spearman_k", "event_ci_level",
-                "direction_ci_k", "direction_ci_level"):
+                "direction_ci_k", "direction_ci_level", "shuffles"):
         if not (report.get(key) is None or _is_number(report[key])):
             return f"{key!r} not a number"
     by_score = report.get("by_score")
