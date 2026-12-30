@@ -2028,11 +2028,77 @@ def test_forward_permutation_p_ignores_backfill_rows_and_their_order():
     assert 0 < base["random_spearman_p"] < 1
 
 
+def test_forward_day_level_skill_passes_the_whole_sample_shuffle_but_not_the_within_day_one():
+    df = _day_volatility_frame()
+    df["forward"] = True
+    f = evaluate(df).forward
+    assert f["random_gap_p"] < 0.01 and f["random_spearman_p"] < 0.01
+    assert f["day_shuffled_gap_p"] > 0.1 and f["day_shuffled_spearman_p"] > 0.1
+
+
+def test_forward_within_day_p_is_small_for_a_within_day_ranking():
+    df = _frame(signal=0.0, n=200)
+    df["forward"] = np.arange(len(df)) < 60  # 3 on each of the 20 event days
+    fwd = df["forward"]
+    df.loc[fwd, "materiality"] = df.loc[fwd, "abs_ar"].rank().to_numpy()
+    f = evaluate(df, shuffles=200).forward
+    assert f["day_shuffled_gap_p"] < 0.05 and f["day_shuffled_spearman_p"] == pytest.approx(1 / 201)
+
+
+def test_forward_within_day_p_ignores_backfill_rows_and_their_order():
+    df = _frame(signal=1.0, n=200)
+    df["forward"] = np.arange(len(df)) < 50
+    df["abs_ar"] = df["abnormal_return"] = np.minimum(df["abs_ar"], 0.02)
+    df.loc[df.index[-5:], ["abs_ar", "abnormal_return"]] = 0.5
+    base = evaluate(df).forward
+    # Backfill on the same event days: a within-day shuffle over all rows would mix them in.
+    more = pd.concat([df, _frame(signal=0.0, n=150, seed=9).assign(
+        accession_no=lambda d: "b" + d["accession_no"], forward=False)], ignore_index=True)
+    more = more.sample(frac=1.0, random_state=4)
+    after = evaluate(more).forward
+    assert after["day_shuffled_gap_p"] == base["day_shuffled_gap_p"]
+    assert after["day_shuffled_spearman_p"] == base["day_shuffled_spearman_p"]
+    assert 0 < base["day_shuffled_spearman_p"] < 1
+
+
+def test_forward_within_day_p_is_undefined_when_no_forward_day_has_two_filings():
+    df = _frame(signal=1.0, n=200)
+    df["forward"] = np.arange(len(df)) < MIN_OUTCOMES
+    # Every forward filing on its own day; backfill shares days with each other but not with forward rows.
+    df.loc[df["forward"], "event_day"] = [f"2026-11-{1 + i // 24:02d}T{i % 24:02d}" for i in range(MIN_OUTCOMES)]
+    r = evaluate(df)
+    assert math.isnan(r.forward["day_shuffled_gap_p"]) and math.isnan(r.forward["day_shuffled_spearman_p"])
+    assert _strict_loads(r.to_json())["forward"]["day_shuffled_gap_p"] is None
+    assert math.isfinite(r.day_shuffled_gap_p)
+    assert "within-day" not in format_report(r).split("Live forward period")[1]
+
+
+def test_forward_lines_print_the_shuffle_count_with_only_a_within_day_p():
+    df = _frame(signal=2.0)
+    df["forward"] = np.arange(len(df)) < 100
+    r = evaluate(df)
+    r.forward.update(random_gap_p=None, day_shuffled_gap_p=0.03)
+    assert "(90% CI" in format_report(r) and ", within-day p=0.030 over 2,000 shuffles)" in format_report(r)
+
+
+def test_forward_lines_print_the_within_day_p_after_the_whole_sample_one():
+    df = _frame(signal=2.0)
+    df["forward"] = np.arange(len(df)) < 100
+    r = evaluate(df)
+    r.forward.update(random_gap_p=0.004, day_shuffled_gap_p=0.0901, random_spearman_p=0.5,
+                     day_shuffled_spearman_p=0.61)
+    forward = format_report(r).split("Live forward period")[1]
+    assert ", p=0.004, within-day p=0.090 over 2,000 shuffles)" in forward
+    assert ", p=0.500, within-day p=0.610 over 2,000 shuffles)" in forward
+
+
 def test_forward_lines_print_the_permutation_p():
     df = _frame(signal=2.0)
     df["forward"] = np.arange(len(df)) < 100
     r = evaluate(df)
     r.forward.update(random_gap_p=0.1204, random_spearman_p=0.0101)
+    for key in ("day_shuffled_gap_p", "day_shuffled_spearman_p"):  # absent in reports written before them
+        del r.forward[key]
     forward = format_report(r).split("Live forward period")[1]
     assert ", p=0.120 over 2,000 shuffles)" in forward and ", p=0.010 over 2,000 shuffles)" in forward
     assert _strict_loads(evaluate(df).to_json())["forward"]["random_spearman_p"] is not None
@@ -2042,9 +2108,11 @@ def test_forward_lines_without_p_values_render_as_before():
     df = _frame(signal=2.0)
     df["forward"] = np.arange(len(df)) < 100
     r = evaluate(df)
-    for key in ("random_gap_p", "random_spearman_p"):
+    keys = ("random_gap_p", "random_spearman_p", "day_shuffled_gap_p", "day_shuffled_spearman_p")
+    for key in keys:
         del r.forward[key]
     lines = format_report(r).split("Live forward period")[1].splitlines()
     assert lines[1].endswith(")") and "p=" not in lines[1] and "p=" not in lines[2]
-    r.forward.update(random_gap_p=None, random_spearman_p=float("nan"))
+    assert "shuffles" not in lines[1] and "shuffles" not in lines[2]
+    r.forward.update(dict.fromkeys(keys[:2], None), **dict.fromkeys(keys[2:], float("nan")))
     assert "p=" not in format_report(r).split("Live forward period")[1]
