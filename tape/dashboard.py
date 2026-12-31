@@ -446,7 +446,8 @@ def _forward_section(report: dict) -> str:
     rule = _rule_paragraph(forward) if _is_number(forward.get("rule_flagged")) else ""
     return (f"{head}{count}, so the move each is judged on was still to come when Jev scored it. "
             f'The cleaner test of the numbers above.</p><div class="tiles">{"".join(_headline_tiles(forward, p_notes))}'
-            f"</div>{rule}")
+            f"</div>{rule}"
+            + _by_direction_table(forward.get("by_direction"), forward.get("direction_ci_k")))
 
 
 def _rule_paragraph(m: dict) -> str:
@@ -638,6 +639,23 @@ def _is_number(x: object) -> bool:
     return isinstance(x, (int, float)) and not isinstance(x, bool)
 
 
+def _direction_problem(by_direction: object) -> str | None:
+    if by_direction is not None:
+        if not isinstance(by_direction, dict):
+            return "'by_direction' not an object"
+        for k, v in by_direction.items():
+            if not (isinstance(v, dict) and _is_number(v.get("n")) and _is_number(v.get("mean_ar"))
+                    and math.isfinite(v["mean_ar"])
+                    and (v.get("hit_rate") is None or _is_number(v["hit_rate"]))
+                    and (v.get("material_hit_rate") is None
+                         or (_is_number(v["material_hit_rate"]) and _is_number(v.get("material_n"))))
+                    and all(v.get(k) is None or _is_number(v[k]) for k in ("base_rate", "material_base_rate",
+                                                                            *(f"{p}_{end}" for p in HIT_DIFF_KEYS
+                                                                              for end in ("low", "high"))))):
+                return f"direction {k!r} needs numeric 'n' and 'mean_ar'"
+    return None
+
+
 def _report_problem(report: dict) -> str | None:
     """What build() would trip over, if anything. Optional metrics may be missing or null; they show as n/a."""
     for key in ("n", "rule_flagged"):
@@ -673,27 +691,19 @@ def _report_problem(report: dict) -> str | None:
                     and all(v.get(key) is None or _is_number(v[key])
                             for key in ("spearman", "spearman_ci_low", "spearman_ci_high"))):
                 return f"event {k!r} needs numeric 'n' and 'mean_abs_ar'"
-    by_direction = report.get("by_direction")  # optional: older reports don't have it
-    if by_direction is not None:
-        if not isinstance(by_direction, dict):
-            return "'by_direction' not an object"
-        for k, v in by_direction.items():
-            if not (isinstance(v, dict) and _is_number(v.get("n")) and _is_number(v.get("mean_ar"))
-                    and math.isfinite(v["mean_ar"])
-                    and (v.get("hit_rate") is None or _is_number(v["hit_rate"]))
-                    and (v.get("material_hit_rate") is None
-                         or (_is_number(v["material_hit_rate"]) and _is_number(v.get("material_n"))))
-                    and all(v.get(k) is None or _is_number(v[k]) for k in ("base_rate", "material_base_rate",
-                                                                            *(f"{p}_{end}" for p in HIT_DIFF_KEYS
-                                                                              for end in ("low", "high"))))):
-                return f"direction {k!r} needs numeric 'n' and 'mean_ar'"
+    problem = _direction_problem(report.get("by_direction"))
+    if problem:
+        return problem
     if not (report.get("forward_n") is None or _is_number(report["forward_n"])):  # absent in older reports
         return "'forward_n' not a number"
     forward = report.get("forward")
     if forward is not None:
         if not isinstance(forward, dict):
             return "'forward' not an object"
-        for key in FORWARD_METRICS:
+        problem = _direction_problem(forward.get("by_direction"))
+        if problem:
+            return f"forward {problem}"
+        for key in (*FORWARD_METRICS, "direction_ci_k", "direction_ci_level"):
             if not (forward.get(key) is None or _is_number(forward[key])):
                 return f"forward {key!r} not a number"
     by_confidence = report.get("by_confidence")  # optional: older reports don't have it
