@@ -24,8 +24,8 @@ SCORE_BUCKETS = ("1", "2", "3", "4", "5")
 FORWARD_METRICS = ("gap_ratio", "gap_ci_low", "gap_ci_high", "spearman", "spearman_ci_low", "spearman_ci_high",
                    "hit_rate_top10_daily", "big_move_base_rate", "top10_days", "hit_rate_top10_diff_ci_low",
                    "hit_rate_top10_diff_ci_high", "random_gap_p", "random_spearman_p", "day_shuffled_gap_p",
-                   "day_shuffled_spearman_p", "rule_flagged", "rule_lift", "jev_lift_same_budget", "lift_diff_ci_low",
-                   "lift_diff_ci_high", "random_lift_p", "day_shuffled_lift_p")
+                   "day_shuffled_spearman_p", "ci_days", "rule_flagged", "rule_lift", "jev_lift_same_budget",
+                   "lift_diff_ci_low", "lift_diff_ci_high", "random_lift_p", "day_shuffled_lift_p")
 # The 24 hours' filings, both seeking on idx_filings_accepted_jd (keep the exact julianday(f.accepted_at)
 # expression); tests check the plans. The recent table sorts only that window's rows.
 RECENT_SQL = """
@@ -389,12 +389,15 @@ def _headline_tiles(m: dict, random: tuple[str, str] | None = None) -> list[str]
     Undefined metrics are null in the report (NaN in reports written before that) and show as n/a.
     """
     gap_note, rho_note = random or ("", "")
+    # The forward block's intervals resample whole event days; absent in the full report and older forward blocks.
+    days = m.get("ci_days")
+    over = f" over {days:,.0f} days" if _is_number(days) else ""
     ci = fmt_metric(m.get("gap_ci_low"), ".2f"), fmt_metric(m.get("gap_ci_high"), ".2f")
     if "n/a" not in ci:  # absent in older reports
-        gap_note = ", ".join(filter(None, (f"90% CI {ci[0]}-{ci[1]}x", gap_note)))
+        gap_note = ", ".join(filter(None, (f"90% CI {ci[0]}-{ci[1]}x{over}", gap_note)))
     rho_ci = fmt_metric(m.get("spearman_ci_low"), ".2f"), fmt_metric(m.get("spearman_ci_high"), ".2f")
     if "n/a" not in rho_ci:  # absent in reports written before the interval existed
-        rho_note = ", ".join(filter(None, (f"90% CI {rho_ci[0]} to {rho_ci[1]}", rho_note)))
+        rho_note = ", ".join(filter(None, (f"90% CI {rho_ci[0]} to {rho_ci[1]}{over}", rho_note)))
     return [
         _tile("Top 10% / bottom 50%", fmt_metric(m.get("gap_ratio"), ".2f", "x"), gap_note),
         _tile("Rank correlation", fmt_metric(m.get("spearman"), ".2f"), rho_note),

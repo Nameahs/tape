@@ -2055,6 +2055,38 @@ def test_forward_block_repeats_the_headline_metrics_over_forward_filings():
     assert "  Spearman score vs move: " in text.split("Live forward period")[1]
 
 
+def test_forward_intervals_resample_whole_forward_days():
+    df = _frame(signal=2.0)
+    df["forward"] = np.arange(len(df)) < 100  # 5 on each of the 20 event days
+    r = evaluate(df)
+    f, fwd = r.forward, df[df["forward"]].sort_values("accession_no", kind="stable")
+    move = winsorize(df.sort_values("accession_no", kind="stable")["abs_ar"])[0].loc[fwd.index]
+    assert f["ci_days"] == 20
+    assert (f["gap_ci_low"], f["gap_ci_high"]) == pytest.approx(
+        bootstrap_gap_ci_by_day(fwd["materiality"], move, fwd["event_day"]))
+    assert (f["spearman_ci_low"], f["spearman_ci_high"]) == pytest.approx(
+        bootstrap_spearman_ci_by_day(fwd["materiality"], fwd["abs_ar"], fwd["event_day"]))
+    assert "90% CI " in format_report(r).split("Live forward period")[1]
+    assert " over 20 days" in format_report(r).split("Live forward period")[1]
+    # Scrambling the backfill scores (the cap stays put) leaves the forward intervals alone.
+    noisy = df.copy()
+    back = ~noisy["forward"]
+    noisy.loc[back, "materiality"] = np.random.default_rng(9).permutation(noisy.loc[back, "materiality"].to_numpy())
+    g = evaluate(noisy).forward
+    assert (g["gap_ci_low"], g["spearman_ci_high"]) == (f["gap_ci_low"], f["spearman_ci_high"])
+
+
+def test_forward_intervals_are_na_on_too_few_forward_days():
+    df = _frame(signal=2.0)
+    days = df["event_day"].isin(sorted(df["event_day"].unique())[:MIN_CI_DAYS - 1])
+    df["forward"] = days  # 20 filings on each of 9 days
+    r = evaluate(df)
+    assert r.forward["ci_days"] == MIN_CI_DAYS - 1 and math.isfinite(r.forward["gap_ratio"])
+    assert math.isnan(r.forward["gap_ci_low"]) and math.isnan(r.forward["spearman_ci_high"])
+    forward = format_report(r).split("Live forward period")[1]
+    assert forward.count("90% CI n/a") == 2 and "nan" not in forward
+
+
 def test_forward_block_has_a_top10_rate_on_busy_forward_days():
     df = _frame(signal=2.0)
     df["forward"] = True

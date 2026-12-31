@@ -1041,15 +1041,17 @@ def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int, shuffles: int 
     within-day ones shuffle only among forward filings on the same event day: the forward period covers few days,
     so a handful of heavy market days can carry most of its large moves, and scoring those days higher isn't the
     within-day ranking the digest uses. NaN when no forward day has two or more filings.
+    The gap and Spearman intervals resample whole forward event days (`ci_days` of them, each filing without a day
+    counting one), since the forward period's few days each move many filings together; n/a below MIN_CI_DAYS.
     The rule comparison (rule_flagged, rule_lift, jev_lift_same_budget, lift_diff_ci_low/high) is recomputed over
     the forward rows alone, k being the rule's forward flags: if Jev's full-sample edge over the rule came from
     outcomes it saw in training, this is where it would disappear.
     """
     if len(fwd) < MIN_OUTCOMES:
         return {}
-    score, capped, raw = fwd["materiality"], move.loc[fwd.index], fwd["abs_ar"]
-    gap_low, gap_high = bootstrap_gap_ci(score, capped, seed=seed)
-    rho_low, rho_high = bootstrap_spearman_ci(score, raw, seed=seed)
+    score, capped, raw, days = fwd["materiality"], move.loc[fwd.index], fwd["abs_ar"], fwd["event_day"]
+    gap_low, gap_high = bootstrap_gap_ci_by_day(score, capped, days, seed=seed)
+    rho_low, rho_high = bootstrap_spearman_ci_by_day(score, raw, days, seed=seed)
     gap, rho = _gap(score, capped), spearman(score, raw)
     rule = _rule_comparison(score, capped, fwd["items"], seed)
     k = int(rule["rule_flagged"])
@@ -1064,6 +1066,7 @@ def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int, shuffles: int 
         "spearman": rho,
         "spearman_ci_low": rho_low,
         "spearman_ci_high": rho_high,
+        "ci_days": len(_day_clusters(days)),
         "random_spearman_p": _permutation_p(rho, rand_rhos),
         "day_shuffled_gap_p": _permutation_p(gap, day_gaps),
         "day_shuffled_spearman_p": _permutation_p(rho, day_rhos),
@@ -1290,7 +1293,9 @@ def _forward_lines(r: Report) -> list[str]:
     f = r.forward
     if not f:
         return ["", f"{title}; metrics from {MIN_OUTCOMES}"]
-    gap_ci, rho_ci = (_interval_text(f.get(f"{k}_ci_low"), f.get(f"{k}_ci_high"), spec)
+    days = f.get("ci_days")  # absent in reports written before the forward intervals resampled days
+    over = f" over {days:,} days" if isinstance(days, int) else ""
+    gap_ci, rho_ci = (_interval_text(f.get(f"{k}_ci_low"), f.get(f"{k}_ci_high"), spec, over)
                       for k, spec in (("gap", ".2f"), ("spearman", ".2f")))
     lines = [
         "",
@@ -1319,11 +1324,11 @@ def _forward_lines(r: Report) -> list[str]:
     return lines
 
 
-def _interval_text(low: float | None, high: float | None, spec: str) -> str:
-    """"90% CI 0.12 to 0.40", or "90% CI n/a" when either bound is missing or undefined."""
+def _interval_text(low: float | None, high: float | None, spec: str, suffix: str = "") -> str:
+    """"90% CI 0.12 to 0.40" and `suffix`, or "90% CI n/a" when either bound is missing or undefined."""
     if low is None or high is None or not (math.isfinite(low) and math.isfinite(high)):
         return "90% CI n/a"
-    return f"90% CI {low:{spec}} to {high:{spec}}"
+    return f"90% CI {low:{spec}} to {high:{spec}}{suffix}"
 
 
 def _by_event_lines(by_event: dict[str, dict[str, float]], k: int = 0) -> list[str]:
