@@ -24,7 +24,8 @@ SCORE_BUCKETS = ("1", "2", "3", "4", "5")
 FORWARD_METRICS = ("gap_ratio", "gap_ci_low", "gap_ci_high", "spearman", "spearman_ci_low", "spearman_ci_high",
                    "hit_rate_top10_daily", "big_move_base_rate", "top10_days", "hit_rate_top10_diff_ci_low",
                    "hit_rate_top10_diff_ci_high", "random_gap_p", "random_spearman_p", "day_shuffled_gap_p",
-                   "day_shuffled_spearman_p")
+                   "day_shuffled_spearman_p", "rule_flagged", "rule_lift", "jev_lift_same_budget", "lift_diff_ci_low",
+                   "lift_diff_ci_high")
 # The 24 hours' filings, both seeking on idx_filings_accepted_jd (keep the exact julianday(f.accepted_at)
 # expression); tests check the plans. The recent table sorts only that window's rows.
 RECENT_SQL = """
@@ -441,9 +442,20 @@ def _forward_section(report: dict) -> str:
     # then within each forward day) matches or beats Jev.
     gap_note, rho_note = (_forward_p_note(report, forward, metric) for metric in ("gap", "spearman"))
     p_notes = (gap_note, rho_note)
+    # The rule comparison is absent in reports written before it was computed over the forward rows.
+    rule = _rule_paragraph(forward) if _is_number(forward.get("rule_flagged")) else ""
     return (f"{head}{count}, so the move each is judged on was still to come when Jev scored it. "
             f'The cleaner test of the numbers above.</p><div class="tiles">{"".join(_headline_tiles(forward, p_notes))}'
-            "</div>")
+            f"</div>{rule}")
+
+
+def _rule_paragraph(m: dict) -> str:
+    """The item-code rule's flag count and lift against Jev's lift at the same alert volume, for the full report or
+    its forward block, which share keys."""
+    return (f'<p class="muted">Item-code rule ({m["rule_flagged"]:,.0f} flags): '
+            f'lift {fmt_metric(m.get("rule_lift"), ".2f", "x")}. '
+            f'Jev at the same alert volume: lift {fmt_metric(m.get("jev_lift_same_budget"), ".2f", "x")}.'
+            f'{_lift_diff_note(m)}</p>')
 
 
 def _lift_diff_note(report: dict) -> str:
@@ -569,10 +581,7 @@ def build(conn: sqlite3.Connection, report: dict | None, now: datetime | None = 
             + _by_event_table(report.get("by_event"), report.get("event_spearman_k"))
             + _by_direction_table(report.get("by_direction"), report.get("direction_ci_k"))
             + _by_confidence_table(report.get("by_confidence"))
-            + f'<p class="muted">Item-code rule ({report["rule_flagged"]:,} flags): '
-            f'lift {fmt_metric(report.get("rule_lift"), ".2f", "x")}. '
-            f'Jev at the same alert volume: lift {fmt_metric(report.get("jev_lift_same_budget"), ".2f", "x")}.'
-            f'{_lift_diff_note(report)}</p>'
+            + _rule_paragraph(report)
             + _forward_section(report)
         )
 

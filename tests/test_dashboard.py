@@ -270,6 +270,8 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "forward_n": 40, "forward": {"n": 40, "random_gap_p": "0.1"}}, "forward 'random_gap_p' not a number"),
     ({**REPORT, "forward_n": 40, "forward": {"n": 40, "day_shuffled_spearman_p": "0.1"}},
      "forward 'day_shuffled_spearman_p' not a number"),
+    ({**REPORT, "forward_n": 40, "forward": {"n": 40, "rule_lift": "1.2"}}, "forward 'rule_lift' not a number"),
+    ({**REPORT, "forward_n": 40, "forward": {"n": 40, "rule_flagged": "3"}}, "forward 'rule_flagged' not a number"),
     ({**REPORT, "by_confidence": {"direction": {"median": 0.5, "low": {"n": 30, "hit_rate": "50%"},
                                                 "high": {"n": 30}}}}, "'low' half"),
 ])
@@ -897,3 +899,26 @@ def test_build_shows_forward_p_from_a_real_report(conn, tmp_path):
     path.write_text(evaluate(df).to_json())
     forward = write(conn, tmp_path / "dash.html", path).read_text().split("<h3>Live forward period</h3>")[1]
     assert "x, p=0.0005, within-day p=0.0005 over 2,000 shuffles" in forward
+
+
+def test_build_shows_the_forward_rule_comparison(conn):
+    forward = {"n": 40, "gap_ratio": 1.4, "spearman": 0.1, "top10_days": 0, "rule_flagged": 9, "rule_lift": 1.31,
+               "jev_lift_same_budget": 1.87, "lift_diff_ci_low": -0.2, "lift_diff_ci_high": 1.1}
+    html = build(conn, {**REPORT, "forward_n": 40, "forward": forward}, NOW)
+    section = html.split("<h3>Live forward period</h3>")[1]
+    assert ("Item-code rule (9 flags): lift 1.31x. Jev at the same alert volume: lift 1.87x. "
+            "Jev minus rule, 90% CI: -0.20 to +1.10 (no clear edge either way).") in section
+
+
+def test_build_shows_na_for_forward_rule_lifts_when_the_rule_flags_nothing(conn):
+    forward = {"n": 40, "gap_ratio": 1.4, "spearman": 0.1, "top10_days": 0, "rule_flagged": 0, "rule_lift": None,
+               "jev_lift_same_budget": None, "lift_diff_ci_low": None, "lift_diff_ci_high": None}
+    html = build(conn, {**REPORT, "forward_n": 40, "forward": forward}, NOW)
+    section = html.split("<h3>Live forward period</h3>")[1]
+    assert "Item-code rule (0 flags): lift n/a. Jev at the same alert volume: lift n/a.</p>" in section
+
+
+def test_build_leaves_out_the_forward_rule_comparison_in_older_reports(conn):
+    forward = {"n": 40, "gap_ratio": 1.4, "spearman": 0.1, "top10_days": 0}
+    html = build(conn, {**REPORT, "forward_n": 40, "forward": forward}, NOW)
+    assert "Item-code rule" not in html.split("<h3>Live forward period</h3>")[1]
