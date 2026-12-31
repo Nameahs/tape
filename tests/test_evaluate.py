@@ -14,6 +14,7 @@ from tape import db
 from tape.evaluate import (
     ET,
     MATERIAL_SCORE,
+    MIN_CI_DAYS,
     MIN_CONFIDENCE_HALF,
     MIN_DEFINED_DRAWS,
     MIN_GROUP,
@@ -23,17 +24,23 @@ from tape.evaluate import (
     UNPRICED_SQL,
     NotEnoughOutcomes,
     PricesUnavailable,
+    _day_clusters,
     _day_shuffled,
     _gap,
+    _padded_gaps,
+    _padded_spearman,
+    _per_day_resample,
     _percentile_ci,
     _permutation_p,
     _row_spearman,
     _shuffled,
     bootstrap_gap_ci,
+    bootstrap_gap_ci_by_day,
     bootstrap_hit_diff_ci,
     bootstrap_lift_diff_ci,
     bootstrap_rate_diff_ci,
     bootstrap_spearman_ci,
+    bootstrap_spearman_ci_by_day,
     bootstrap_spearman_diff_ci,
     bootstrap_top10_diff_ci,
     compute_outcomes,
@@ -860,6 +867,82 @@ def test_bootstrap_spearman_ci_is_nan_when_a_side_is_constant():
     assert all(np.isnan(bootstrap_spearman_ci(pd.Series(3.0, index=df.index), df["abs_ar"])))
     r = evaluate(df.assign(materiality=3.0))
     assert _strict_loads(r.to_json())["spearman_ci_low"] is None
+def test_day_clusters_group_by_day_in_day_order_and_split_rows_without_one():
+    days = pd.Series(["2026-09-02", None, "2026-09-01", "2026-09-02", None], index=[10, 11, 12, 13, 14])
+    assert [c.tolist() for c in _day_clusters(days)] == [[2], [0, 3], [1], [4]]
+
+
+def test_padded_statistics_match_scoring_each_day_clustered_draw_on_its_own():
+    df = _day_volatility_frame(days=12, per_day=4)
+    df.loc[df.index[:6], "materiality"] = 3.0  # ties, broken by row order as in _gap
+    s, m = df["materiality"].to_numpy(), df["abs_ar"].to_numpy()
+    seen = []
+
+    def stat(idx, lengths):
+        for row, length in zip(idx, lengths, strict=True):
+            assert (row[length:] == -1).all()
+            seen.append(row[:length])
+        pad = np.where(idx >= 0, 0, np.nan)
+        return np.column_stack([_padded_gaps(s[idx] + pad, m[idx] + pad, lengths),
+                                _padded_spearman(s[idx] + pad, m[idx] + pad)])
+
+    got = _per_day_resample(np.random.default_rng(3), _day_clusters(df["event_day"]), 30, stat)
+    for (gap, rho), row in zip(got, seen, strict=True):
+        assert gap == pytest.approx(_gap(pd.Series(s[row]), pd.Series(m[row])))
+        assert rho == pytest.approx(spearman(pd.Series(s[row]), pd.Series(m[row])))
+
+
+def _day_shock_frame(days: int = 25, per_day: int = 16, seed: int = 5) -> pd.DataFrame:
+    """Moves scaled by a volatility the whole day shares, on enough filings a day for that to dominate the spread."""
+    return _day_volatility_frame(days=days, per_day=per_day, seed=seed)
+
+
+def test_day_clustered_intervals_are_wider_when_moves_share_a_day_shock():
+    df = _day_shock_frame()
+    for iid, by_day in ((bootstrap_gap_ci, bootstrap_gap_ci_by_day),
+                        (bootstrap_spearman_ci, bootstrap_spearman_ci_by_day)):
+        lo, hi = iid(df["materiality"], df["abs_ar"])
+        day_lo, day_hi = by_day(df["materiality"], df["abs_ar"], df["event_day"])
+        assert day_hi - day_lo > 1.3 * (hi - lo)
+
+
+def test_day_clustered_intervals_match_the_iid_ones_with_one_filing_a_day():
+    df = _frame(signal=1.0, n=400)
+    df["event_day"] = [f"d{i:04d}" for i in range(len(df))]
+    for iid, by_day in ((bootstrap_gap_ci, bootstrap_gap_ci_by_day),
+                        (bootstrap_spearman_ci, bootstrap_spearman_ci_by_day)):
+        lo, hi = iid(df["materiality"], df["abs_ar"])
+        day_lo, day_hi = by_day(df["materiality"], df["abs_ar"], df["event_day"])
+        assert day_hi - day_lo == pytest.approx(hi - lo, rel=0.2)
+        assert day_lo == pytest.approx(lo, abs=0.25 * (hi - lo)) and day_hi == pytest.approx(hi, abs=0.25 * (hi - lo))
+
+
+def test_rows_without_a_day_are_their_own_clusters():
+    df = _frame(signal=1.0, n=100)
+    one_each = pd.Series([f"d{i:04d}" for i in range(len(df))], index=df.index)
+    none = pd.Series([None] * len(df), index=df.index)
+    for by_day in (bootstrap_gap_ci_by_day, bootstrap_spearman_ci_by_day):
+        assert by_day(df["materiality"], df["abs_ar"], none) == by_day(df["materiality"], df["abs_ar"], one_each)
+
+
+def test_day_clustered_intervals_ignore_row_order_and_repeat_for_a_seed():
+    df = _day_shock_frame()
+    shuffled = df.sample(frac=1, random_state=4)
+    for by_day in (bootstrap_gap_ci_by_day, bootstrap_spearman_ci_by_day):
+        first = by_day(df["materiality"], df["abs_ar"], df["event_day"])
+        assert first == by_day(df["materiality"], df["abs_ar"], df["event_day"])
+        assert by_day(shuffled["materiality"], shuffled["abs_ar"], shuffled["event_day"]) == pytest.approx(first)
+
+
+def test_day_clustered_intervals_are_nan_below_min_ci_days():
+    df = _day_shock_frame(days=MIN_CI_DAYS - 1)
+    for by_day in (bootstrap_gap_ci_by_day, bootstrap_spearman_ci_by_day):
+        assert all(np.isnan(by_day(df["materiality"], df["abs_ar"], df["event_day"])))
+    df = _day_shock_frame(days=MIN_CI_DAYS)
+    for by_day in (bootstrap_gap_ci_by_day, bootstrap_spearman_ci_by_day):
+        assert all(np.isfinite(by_day(df["materiality"], df["abs_ar"], df["event_day"])))
+
+
 
 
 def test_format_report_prints_the_spearman_interval():
@@ -1970,6 +2053,38 @@ def test_forward_block_repeats_the_headline_metrics_over_forward_filings():
     text = format_report(r)
     assert "Live forward period (scored before the event day's close): 100 filings" in text
     assert "  Spearman score vs move: " in text.split("Live forward period")[1]
+
+
+def test_forward_intervals_resample_whole_forward_days():
+    df = _frame(signal=2.0)
+    df["forward"] = np.arange(len(df)) < 100  # 5 on each of the 20 event days
+    r = evaluate(df)
+    f, fwd = r.forward, df[df["forward"]].sort_values("accession_no", kind="stable")
+    move = winsorize(df.sort_values("accession_no", kind="stable")["abs_ar"])[0].loc[fwd.index]
+    assert f["ci_days"] == 20
+    assert (f["gap_ci_low"], f["gap_ci_high"]) == pytest.approx(
+        bootstrap_gap_ci_by_day(fwd["materiality"], move, fwd["event_day"]))
+    assert (f["spearman_ci_low"], f["spearman_ci_high"]) == pytest.approx(
+        bootstrap_spearman_ci_by_day(fwd["materiality"], fwd["abs_ar"], fwd["event_day"]))
+    assert "90% CI " in format_report(r).split("Live forward period")[1]
+    assert " over 20 days" in format_report(r).split("Live forward period")[1]
+    # Scrambling the backfill scores (the cap stays put) leaves the forward intervals alone.
+    noisy = df.copy()
+    back = ~noisy["forward"]
+    noisy.loc[back, "materiality"] = np.random.default_rng(9).permutation(noisy.loc[back, "materiality"].to_numpy())
+    g = evaluate(noisy).forward
+    assert (g["gap_ci_low"], g["spearman_ci_high"]) == (f["gap_ci_low"], f["spearman_ci_high"])
+
+
+def test_forward_intervals_are_na_on_too_few_forward_days():
+    df = _frame(signal=2.0)
+    days = df["event_day"].isin(sorted(df["event_day"].unique())[:MIN_CI_DAYS - 1])
+    df["forward"] = days  # 20 filings on each of 9 days
+    r = evaluate(df)
+    assert r.forward["ci_days"] == MIN_CI_DAYS - 1 and math.isfinite(r.forward["gap_ratio"])
+    assert math.isnan(r.forward["gap_ci_low"]) and math.isnan(r.forward["spearman_ci_high"])
+    forward = format_report(r).split("Live forward period")[1]
+    assert forward.count("90% CI n/a") == 2 and "nan" not in forward
 
 
 def test_forward_block_has_a_top10_rate_on_busy_forward_days():
