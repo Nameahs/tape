@@ -662,7 +662,7 @@ def test_shuffled_matches_scoring_each_permutation_on_its_own(ties):
         fake = pd.Series(rng.permutation(score.to_numpy()), index=score.index)
         expected_gaps.append(_gap(fake, capped))
         expected_rhos.append(spearman(fake, df["abs_ar"]))
-    gaps, rhos = _shuffled(score, capped, df["abs_ar"], SHUFFLE_BATCH + 7, seed=3)
+    gaps, rhos, _ = _shuffled(score, capped, df["abs_ar"], SHUFFLE_BATCH + 7, seed=3)
     assert gaps == pytest.approx(expected_gaps, rel=1e-12)
     assert rhos == pytest.approx(expected_rhos, rel=1e-9)
 
@@ -899,10 +899,81 @@ def test_bootstrap_lift_diff_ci_is_reproducible_and_matches_on_full_agreement():
 
 
 def test_format_report_prints_the_lift_difference_interval():
-    r = replace(evaluate(_frame(signal=1.0, n=200)), lift_diff_ci_low=0.05, lift_diff_ci_high=0.4)
+    nan = float("nan")
+    r = replace(evaluate(_frame(signal=1.0, n=200)), lift_diff_ci_low=0.05, lift_diff_ci_high=0.4,
+                random_lift_p=nan, day_shuffled_lift_p=nan)
     assert f"lift {r.jev_lift_same_budget:.2f}x; Jev minus rule: 90% CI +0.05 to +0.40" in format_report(r)
     r = replace(r, lift_diff_ci_low=-0.1)
     assert "Jev minus rule: 90% CI -0.10 to +0.40 (no clear difference)" in format_report(r)
+
+
+def test_lift_p_is_small_when_jev_ranks_the_moves():
+    r = evaluate(_frame(signal=2.0))
+    assert r.rule_flagged > 0
+    assert r.random_lift_p < 0.01 and r.day_shuffled_lift_p < 0.01
+
+
+def test_lift_p_is_away_from_zero_for_unrelated_scores():
+    r = evaluate(_frame(signal=0.0, seed=3))
+    assert r.random_lift_p > 0.1 and r.day_shuffled_lift_p > 0.1
+
+
+def test_perfect_ranking_gets_the_smallest_lift_p():
+    df = _frame(signal=0.0, n=200)
+    df["materiality"] = df["abs_ar"].rank().to_numpy()
+    r = evaluate(df, shuffles=200)
+    assert r.random_lift_p == pytest.approx(1 / 201)
+    assert r.day_shuffled_lift_p == pytest.approx(1 / 201)
+
+
+def test_lift_p_is_nan_when_the_rule_flags_nothing_or_everything():
+    df = _frame(signal=2.0, n=200)
+    for items in ("8.01", "2.02"):
+        r = evaluate(df.assign(items=items), shuffles=50)
+        assert math.isnan(r.random_lift_p) and math.isnan(r.day_shuffled_lift_p)
+        assert _strict_loads(r.to_json())["random_lift_p"] is None
+        assert "Jev top" in format_report(r) and "p=" not in format_report(r).split("Jev top")[1].splitlines()[0]
+
+
+def test_shuffled_top_k_lift_matches_the_lift_of_the_shuffled_scores():
+    # The batched lift has to cut the same top k (stable, tied scores in row order) as _rule_comparison.
+    df = _frame(signal=1.0, n=60)
+    df["materiality"] = np.round(df["materiality"])  # plenty of ties
+    score, move = df["materiality"], df["abs_ar"]
+    k = 13
+    lifts = _shuffled(score, move, move, 5, seed=4, k=k)[2]
+    rng = np.random.default_rng(4)
+    for lift in lifts:
+        fake = pd.Series(score.to_numpy()[rng.permutation(len(score))], index=score.index)
+        flag = pd.Series(False, index=score.index)
+        flag.loc[fake.sort_values(ascending=False, kind="stable").index[:k]] = True
+        assert lift == pytest.approx(float(move[flag].mean() / move[~flag].mean()))
+
+
+def test_forward_block_has_lift_p_values_from_forward_rows_only():
+    df = _frame(signal=2.0, n=400)
+    df["forward"] = np.arange(len(df)) < 200
+    r = evaluate(df)
+    assert r.forward["random_lift_p"] < 0.05 and math.isfinite(r.forward["day_shuffled_lift_p"])
+    # Scrambling the backfill rows' scores doesn't move the forward p-values.
+    noisy = df.copy()
+    back = ~noisy["forward"]
+    noisy.loc[back, "materiality"] = np.random.default_rng(9).uniform(1, 5, int(back.sum()))
+    f = evaluate(noisy).forward
+    assert f["random_lift_p"] == r.forward["random_lift_p"]
+    assert f["day_shuffled_lift_p"] == r.forward["day_shuffled_lift_p"]
+
+
+def test_format_report_prints_the_lift_p_values_next_to_jevs_lift():
+    nan = float("nan")
+    r = replace(evaluate(_frame(signal=0.0)), random_lift_p=0.0299, day_shuffled_lift_p=0.2)
+    text = format_report(r)
+    assert (f"lift {r.jev_lift_same_budget:.2f}x (p=0.030, within-day p=0.200 over 2,000 shuffles); "
+            "Jev minus rule") in text
+    r = replace(r, day_shuffled_lift_p=nan)
+    assert "x (p=0.030 over 2,000 shuffles); Jev minus rule" in format_report(r)
+    r = replace(r, random_lift_p=nan)
+    assert f"lift {r.jev_lift_same_budget:.2f}x; Jev minus rule" in format_report(r)
 
 
 def test_bootstrap_lift_diff_ci_is_nan_when_no_lift_is_defined():
@@ -2108,13 +2179,14 @@ def test_forward_lines_without_p_values_render_as_before():
     df = _frame(signal=2.0)
     df["forward"] = np.arange(len(df)) < 100
     r = evaluate(df)
-    keys = ("random_gap_p", "random_spearman_p", "day_shuffled_gap_p", "day_shuffled_spearman_p")
+    keys = ("random_gap_p", "random_spearman_p", "random_lift_p", "day_shuffled_gap_p", "day_shuffled_spearman_p",
+            "day_shuffled_lift_p")
     for key in keys:
         del r.forward[key]
     lines = format_report(r).split("Live forward period")[1].splitlines()
     assert lines[1].endswith(")") and "p=" not in lines[1] and "p=" not in lines[2]
     assert "shuffles" not in lines[1] and "shuffles" not in lines[2]
-    r.forward.update(dict.fromkeys(keys[:2], None), **dict.fromkeys(keys[2:], float("nan")))
+    r.forward.update(dict.fromkeys(keys[:3], None), **dict.fromkeys(keys[3:], float("nan")))
     assert "p=" not in format_report(r).split("Live forward period")[1]
 
 

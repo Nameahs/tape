@@ -455,8 +455,9 @@ class Report:
     # have seen the outcome of in training. forward_n counts them whatever their number; `forward` repeats the
     # headline metrics over just them (n, gap_ratio and gap_ci_low/high, spearman and spearman_ci_low/high,
     # hit_rate_top10_daily, big_move_base_rate, top10_days, hit_rate_top10_diff_ci_low/high, and the rule comparison:
-    # rule_flagged, rule_lift, jev_lift_same_budget, lift_diff_ci_low/high) and is empty below
-    # MIN_OUTCOMES forward filings. The gap uses the full sample's cap, so it is on the same scale as gap_ratio.
+    # rule_flagged, rule_lift, jev_lift_same_budget, lift_diff_ci_low/high, random_lift_p, day_shuffled_lift_p) and
+    # is empty below MIN_OUTCOMES forward filings. The gap uses the full sample's cap, so it is on the same scale
+    # as gap_ratio.
     forward_n: int = 0
     forward: dict[str, float] = field(default_factory=dict)
     # One-sided permutation p-values for gap_ratio and spearman against the shuffled baseline (see
@@ -469,6 +470,13 @@ class Report:
     # this one. NaN when no event day has two or more filings (and in reports written before they existed).
     day_shuffled_gap_p: float = float("nan")
     day_shuffled_spearman_p: float = float("nan")
+    # Permutation p-values for jev_lift_same_budget: how often the top rule_flagged filings of a score shuffle
+    # (whole-sample, then within-day) match or beat Jev's top-k lift. lift_diff_ci_low/high says how precisely
+    # Jev's edge over the rule is measured; these say whether a scorer with no information could have reached
+    # Jev's lift at the rule's alert volume. NaN when the rule flags none or all of the filings (and in reports
+    # written before they existed).
+    random_lift_p: float = float("nan")
+    day_shuffled_lift_p: float = float("nan")
     # How many shuffles each baseline above (and the forward block's) draws, so a reader can tell how finely its
     # p-values resolve: the smallest is 1 / (1 + shuffles). 0 in reports written before it was recorded.
     shuffles: int = 0
@@ -718,10 +726,26 @@ def _batch_gaps(fake: np.ndarray, move: np.ndarray) -> np.ndarray:
         return np.where(bottom != 0, top / bottom, np.nan)
 
 
-def _shuffle_stats(score: pd.Series, move: pd.Series, raw_move: pd.Series, draw,
-                   shuffles: int) -> tuple[list[float], list[float]]:
-    """The gap (on `move`) and Spearman (on `raw_move`) for `shuffles` rearrangements of `score`, each given by
-    `draw()` as an array of row positions.
+def _batch_top_k_lifts(fake: np.ndarray, move: np.ndarray, k: int) -> np.ndarray:
+    """`_lift` of the top `k` of each row of `fake` (a matrix of permuted scores) against the same `move`.
+
+    The same cut as Jev's top k in `_rule_comparison`: a stable sort highest first, so tied scores keep their row
+    order. NaN where the lift is undefined (k of 0 or every row, or a zero mean over the rest).
+    """
+    rows, n = fake.shape
+    if not 0 < k < n:
+        return np.full(rows, np.nan)
+    flag = np.zeros(fake.shape, dtype=bool)
+    np.put_along_axis(flag, np.argsort(-fake, axis=1, kind="stable")[:, :k], True, axis=1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return _lift_rows(move[None, :], flag, np.full(rows, k), n)
+
+
+def _shuffle_stats(score: pd.Series, move: pd.Series, raw_move: pd.Series, draw, shuffles: int,
+                   k: int = 0) -> tuple[list[float], list[float], list[float]]:
+    """The gap (on `move`), Spearman (on `raw_move`) and lift of the top `k` (on `move`) for `shuffles`
+    rearrangements of `score`, each given by `draw()` as an array of row positions. The lifts are NaN when `k` is
+    0 (the rule flagged nothing) or every row.
 
     Scored SHUFFLE_BATCH at a time: one pandas sort and rank correlation per shuffle made a few thousand shuffles
     take seconds. A rearrangement of the scores rearranges their (average, tie-aware) ranks the same way, so the
@@ -737,26 +761,30 @@ def _shuffle_stats(score: pd.Series, move: pd.Series, raw_move: pd.Series, draw,
     den = math.sqrt(float((rs * rs).sum() * (rm * rm).sum()))
     gaps: list[float] = []
     rhos: list[float] = []
+    lifts: list[float] = []
     for start in range(0, shuffles, SHUFFLE_BATCH):
         idx = np.stack([draw() for _ in range(min(SHUFFLE_BATCH, shuffles - start))])
-        gaps.extend(_batch_gaps(values[idx], m).tolist())
+        fake = values[idx]
+        gaps.extend(_batch_gaps(fake, m).tolist())
         rhos.extend((rs[idx] @ rm / den).tolist() if den > 0 else [float("nan")] * len(idx))
-    return gaps, rhos
+        lifts.extend(_batch_top_k_lifts(fake, m, k).tolist())
+    return gaps, rhos, lifts
 
 
-def _shuffled(score: pd.Series, move: pd.Series, raw_move: pd.Series, shuffles: int,
-              seed: int) -> tuple[list[float], list[float]]:
-    """The gap (on the capped `move`) and the Spearman (on `raw_move`) for `shuffles` permutations of `score`.
+def _shuffled(score: pd.Series, move: pd.Series, raw_move: pd.Series, shuffles: int, seed: int,
+              k: int = 0) -> tuple[list[float], list[float], list[float]]:
+    """The gap (on the capped `move`), the Spearman (on `raw_move`) and the top-`k` lift (on `move`) for
+    `shuffles` permutations of `score`.
 
     Its own generator per call, so the shuffles of one set of rows don't depend on what else was drawn first.
     """
     rng = np.random.default_rng(seed)
     n = len(score)
-    return _shuffle_stats(score, move, raw_move, lambda: rng.permutation(n), shuffles)
+    return _shuffle_stats(score, move, raw_move, lambda: rng.permutation(n), shuffles, k)
 
 
 def _day_shuffled(score: pd.Series, move: pd.Series, raw_move: pd.Series, days: pd.Series, shuffles: int,
-                  seed: int) -> tuple[list[float], list[float]]:
+                  seed: int, k: int = 0) -> tuple[list[float], list[float], list[float]]:
     """Like _shuffled, but each permutation moves scores only among filings with the same `days` value.
 
     The whole-sample shuffle also breaks the link between a score and its day, so a model that scores filings higher
@@ -768,7 +796,7 @@ def _day_shuffled(score: pd.Series, move: pd.Series, raw_move: pd.Series, days: 
     groups = [pos for pos in days.reset_index(drop=True).groupby(days.to_numpy(), sort=True).indices.values()
               if len(pos) > 1]
     if not groups:
-        return [], []
+        return [], [], []
     rng = np.random.default_rng(seed)
     identity = np.arange(len(values))
 
@@ -778,7 +806,7 @@ def _day_shuffled(score: pd.Series, move: pd.Series, raw_move: pd.Series, days: 
             idx[pos] = rng.permutation(pos)
         return idx
 
-    return _shuffle_stats(score, move, raw_move, draw, shuffles)
+    return _shuffle_stats(score, move, raw_move, draw, shuffles, k)
 
 
 def evaluate(df: pd.DataFrame, shuffles: int = SHUFFLES, seed: int = 7) -> Report:
@@ -801,10 +829,10 @@ def evaluate(df: pd.DataFrame, shuffles: int = SHUFFLES, seed: int = 7) -> Repor
 
     top10 = _top10(df, seed)
 
-    rand_gaps, rand_rhos = _shuffled(score, move, raw_move, shuffles, seed)
-    day_gaps, day_rhos = _day_shuffled(score, move, raw_move, df["event_day"], shuffles, seed)
-
     rule = _rule_comparison(score, move, df["items"], seed)
+    k = int(rule["rule_flagged"])
+    rand_gaps, rand_rhos, rand_lifts = _shuffled(score, move, raw_move, shuffles, seed, k)
+    day_gaps, day_rhos, day_lifts = _day_shuffled(score, move, raw_move, df["event_day"], shuffles, seed, k)
     ci_low, ci_high = bootstrap_gap_ci(score, move, seed=seed)
     rho_low, rho_high = bootstrap_spearman_ci(score, raw_move, seed=seed)
 
@@ -859,6 +887,8 @@ def evaluate(df: pd.DataFrame, shuffles: int = SHUFFLES, seed: int = 7) -> Repor
         random_spearman_p=_permutation_p(rho, rand_rhos),
         day_shuffled_gap_p=_permutation_p(gap_ratio, day_gaps),
         day_shuffled_spearman_p=_permutation_p(rho, day_rhos),
+        random_lift_p=_permutation_p(rule["jev_lift_same_budget"], rand_lifts),
+        day_shuffled_lift_p=_permutation_p(rule["jev_lift_same_budget"], day_lifts),
         shuffles=shuffles,
     )
 
@@ -930,8 +960,10 @@ def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int, shuffles: int 
     gap_low, gap_high = bootstrap_gap_ci(score, capped, seed=seed)
     rho_low, rho_high = bootstrap_spearman_ci(score, raw, seed=seed)
     gap, rho = _gap(score, capped), spearman(score, raw)
-    rand_gaps, rand_rhos = _shuffled(score, capped, raw, shuffles, seed)
-    day_gaps, day_rhos = _day_shuffled(score, capped, raw, fwd["event_day"], shuffles, seed)
+    rule = _rule_comparison(score, capped, fwd["items"], seed)
+    k = int(rule["rule_flagged"])
+    rand_gaps, rand_rhos, rand_lifts = _shuffled(score, capped, raw, shuffles, seed, k)
+    day_gaps, day_rhos, day_lifts = _day_shuffled(score, capped, raw, fwd["event_day"], shuffles, seed, k)
     return {
         "n": int(len(fwd)),
         "gap_ratio": gap,
@@ -944,7 +976,9 @@ def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int, shuffles: int 
         "random_spearman_p": _permutation_p(rho, rand_rhos),
         "day_shuffled_gap_p": _permutation_p(gap, day_gaps),
         "day_shuffled_spearman_p": _permutation_p(rho, day_rhos),
-        **_rule_comparison(score, capped, fwd["items"], seed),
+        **rule,
+        "random_lift_p": _permutation_p(rule["jev_lift_same_budget"], rand_lifts),
+        "day_shuffled_lift_p": _permutation_p(rule["jev_lift_same_budget"], day_lifts),
         **_top10(fwd, seed),
     }
 
@@ -1123,7 +1157,8 @@ def format_report(r: Report) -> str:
         f"{_vs_all_text(r.big_move_base_rate)}  ({r.top10_days} days with more than {DAILY_PICKS} filings)"
         f"{_top10_diff_text(r)}",
         f"Item-code rule flags {r.rule_flagged}: lift {fmt_metric(r.rule_lift, '.2f', 'x')}; "
-        f"Jev top {r.rule_flagged}: lift {fmt_metric(r.jev_lift_same_budget, '.2f', 'x')}; "
+        f"Jev top {r.rule_flagged}: lift {fmt_metric(r.jev_lift_same_budget, '.2f', 'x')}"
+        f"{_lift_p_text(r, r.random_lift_p, r.day_shuffled_lift_p)}; "
         f"Jev minus rule: {_diff_ci_text(r.lift_diff_ci_low, r.lift_diff_ci_high, '+.2f')}",
         f"Jev cost per filing: {_cost_text(r)}, median latency {fmt_metric(r.median_latency_ms, '.0f', ' ms')}",
         *_forward_lines(r),
@@ -1141,6 +1176,16 @@ def _shuffles_text(r: Report, *ps: float | None) -> str:
     of them is printed or the report predates the count."""
     printed = any(math.isfinite(_number_or_nan(p)) for p in ps)
     return f" over {r.shuffles:,} shuffles" if r.shuffles and printed else ""
+
+
+def _lift_p_text(r: Report, random_p: float | None, day_p: float | None) -> str:
+    """" (p=0.003, within-day p=0.02 over 2,000 shuffles)" after Jev's top-k lift, or nothing when neither p-value
+    is defined (the rule flagged nothing, or the report predates them)."""
+    whole, day = _number_or_nan(random_p), _number_or_nan(day_p)
+    if not (math.isfinite(whole) or math.isfinite(day)):
+        return ""
+    text = (_p_text(whole) + _p_text(day, "within-day p")).removeprefix(", ")
+    return f" ({text}{_shuffles_text(r, whole, day)})"
 
 
 def _number_or_nan(value: float | None) -> float:
@@ -1177,7 +1222,8 @@ def _forward_lines(r: Report) -> list[str]:
     if "rule_flagged" in f:  # absent in reports written before the forward rule comparison
         k = f["rule_flagged"]
         lines.append(f"  Item-code rule flags {k}: lift {fmt_metric(f.get('rule_lift'), '.2f', 'x')}; "
-                     f"Jev top {k}: lift {fmt_metric(f.get('jev_lift_same_budget'), '.2f', 'x')}; "
+                     f"Jev top {k}: lift {fmt_metric(f.get('jev_lift_same_budget'), '.2f', 'x')}"
+                     f"{_lift_p_text(r, f.get('random_lift_p'), f.get('day_shuffled_lift_p'))}; "
                      f"Jev minus rule: {_diff_ci_text(f.get('lift_diff_ci_low'), f.get('lift_diff_ci_high'), '+.2f')}")
     return lines
 
