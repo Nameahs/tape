@@ -12,6 +12,7 @@ from tape.dashboard import (
     _daily,
     _daily_chart,
     _recent,
+    _report_problem,
     build,
     write,
 )
@@ -922,3 +923,11 @@ def test_build_leaves_out_the_forward_rule_comparison_in_older_reports(conn):
     forward = {"n": 40, "gap_ratio": 1.4, "spearman": 0.1, "top10_days": 0}
     html = build(conn, {**REPORT, "forward_n": 40, "forward": forward}, NOW)
     assert "Item-code rule" not in html.split("<h3>Live forward period</h3>")[1]
+
+
+def test_forward_direction_table_and_validation(conn):
+    forward = {"n": 40, "by_direction": {"good": {"n": 40, "mean_ar": 0.01}}, "direction_ci_k": 1}
+    report = {**REPORT, "forward_n": 40, "forward": forward}
+    assert "good" in build(conn, report, NOW).split("<h3>Live forward period</h3>")[1]
+    forward["by_direction"] = {"bad": {"n": "wrong"}}
+    assert _report_problem(report)

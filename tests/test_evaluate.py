@@ -2172,3 +2172,18 @@ def test_forward_lines_skip_the_rule_comparison_in_older_reports():
     for key in ("rule_flagged", "rule_lift", "jev_lift_same_budget", "lift_diff_ci_low", "lift_diff_ci_high"):
         del r.forward[key]
     assert "Item-code rule" not in format_report(r).split("Live forward period")[1]
+
+
+def test_forward_direction_uses_only_live_rows():
+    df = _frame(signal=0.0, n=120)
+    df["forward"] = np.arange(len(df)) < 60
+    df["direction"] = np.where(df["forward"], "good", "bad")
+    report = evaluate(df, shuffles=2)
+    block = report.forward
+    assert set(block["by_direction"]) == {"good"}
+    assert block["direction_ci_k"] == 2
+    assert block["by_direction"]["good"]["n"] == 60
+    df.loc[~df["forward"], "direction"] = "good"
+    assert evaluate(df, shuffles=2).forward["by_direction"] == block["by_direction"]
+    df["direction"] = [str(i) for i in range(len(df))]
+    assert evaluate(df, shuffles=2).forward["by_direction"] == {}

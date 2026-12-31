@@ -15,7 +15,7 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta
-from typing import Protocol
+from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -458,7 +458,7 @@ class Report:
     # rule_flagged, rule_lift, jev_lift_same_budget, lift_diff_ci_low/high) and is empty below
     # MIN_OUTCOMES forward filings. The gap uses the full sample's cap, so it is on the same scale as gap_ratio.
     forward_n: int = 0
-    forward: dict[str, float] = field(default_factory=dict)
+    forward: dict[str, Any] = field(default_factory=dict)
     # One-sided permutation p-values for gap_ratio and spearman against the shuffled baseline (see
     # _permutation_p): the share of score shuffles that match or beat Jev. NaN when the metric or every shuffle is
     # undefined (and in reports written before they existed).
@@ -854,7 +854,7 @@ def evaluate(df: pd.DataFrame, shuffles: int = SHUFFLES, seed: int = 7) -> Repor
         direction_ci_k=direction_k,
         direction_ci_level=direction_level,
         forward_n=int(forward.sum()),
-        forward=_forward_block(df[forward], move, seed, shuffles),
+        forward=_forward_block(df[forward], move, cap, seed, shuffles),
         random_gap_p=_permutation_p(gap_ratio, rand_gaps),
         random_spearman_p=_permutation_p(rho, rand_rhos),
         day_shuffled_gap_p=_permutation_p(gap_ratio, day_gaps),
@@ -911,7 +911,8 @@ def _top10(df: pd.DataFrame, seed: int) -> dict[str, float]:
     }
 
 
-def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int, shuffles: int = SHUFFLES) -> dict[str, float]:
+def _forward_block(fwd: pd.DataFrame, move: pd.Series, cap: float, seed: int,
+                   shuffles: int = SHUFFLES) -> dict[str, Any]:
     """The headline metrics over the forward-period rows `fwd`, or {} below MIN_OUTCOMES of them.
 
     `move` is the full sample's capped |abnormal return|: recapping at the forward rows' own 99th percentile would
@@ -932,7 +933,11 @@ def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int, shuffles: int 
     gap, rho = _gap(score, capped), spearman(score, raw)
     rand_gaps, rand_rhos = _shuffled(score, capped, raw, shuffles, seed)
     day_gaps, day_rhos = _day_shuffled(score, capped, raw, fwd["event_day"], shuffles, seed)
+    directions, k, level = _by_direction(fwd["direction"], fwd["abnormal_return"], score, cap, seed)
     return {
+        "by_direction": directions,
+        "direction_ci_k": k,
+        "direction_ci_level": level,
         "n": int(len(fwd)),
         "gap_ratio": gap,
         "gap_ci_low": gap_low,
@@ -1179,6 +1184,7 @@ def _forward_lines(r: Report) -> list[str]:
         lines.append(f"  Item-code rule flags {k}: lift {fmt_metric(f.get('rule_lift'), '.2f', 'x')}; "
                      f"Jev top {k}: lift {fmt_metric(f.get('jev_lift_same_budget'), '.2f', 'x')}; "
                      f"Jev minus rule: {_diff_ci_text(f.get('lift_diff_ci_low'), f.get('lift_diff_ci_high'), '+.2f')}")
+    lines.extend(_by_direction_lines(f.get("by_direction", {}), f.get("direction_ci_k", 0)))
     return lines
 
 
