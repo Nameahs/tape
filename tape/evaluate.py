@@ -70,6 +70,9 @@ MIN_CONFIDENCE_HALF = MIN_OUTCOMES
 BOOTSTRAP_CHUNK = 100
 # Share of bootstrap draws on which a statistic must be defined for its interval to be reported (see _percentile_ci).
 MIN_DEFINED_DRAWS = 0.9
+# Fewest event days (rows without a day count one each) a day-clustered interval is drawn from. Below this a few
+# days decide every resample, and the percentiles of so few distinct draws say little about another sample of days.
+MIN_CI_DAYS = 10
 # Chance, summed over every event type with a Spearman, that any one event's interval clears 0 when Jev has no skill
 # on any of them. Each event's interval is widened to 1 - EVENT_FAMILY_ALPHA / k (Bonferroni over the k events), so
 # with eight events the one that clears 0 isn't a coin flip on noise the way eight plain 90% intervals would be.
@@ -574,6 +577,94 @@ def bootstrap_spearman_ci(score: pd.Series, move: pd.Series, resamples: int = 10
     s, m = score.to_numpy(dtype=float), move.to_numpy(dtype=float)
     rhos = _per_resample(np.random.default_rng(seed), len(s), resamples, lambda idx: _row_spearman(s[idx], m[idx]))
     return _percentile_ci(rhos, level)
+
+
+def _day_clusters(days: pd.Series) -> list[np.ndarray]:
+    """Row positions of each event day's filings, days in sorted order, then each row without a day on its own."""
+    d = days.to_numpy(dtype=object)
+    pos = np.arange(len(d))
+    known = pd.notna(d)
+    named = pd.Series(pos[known]).groupby(d[known], sort=True).indices.values()
+    return [pos[known][g] for g in named] + [np.array([p]) for p in pos[~known]]
+
+
+def _per_day_resample(rng: np.random.Generator, clusters: list[np.ndarray], resamples: int,
+                      stat) -> np.ndarray:
+    """`stat` of each of `resamples` day-clustered bootstrap draws, BOOTSTRAP_CHUNK draws at a time.
+
+    A draw picks len(clusters) days with replacement and stacks every filing of each, so draws differ in length.
+    `stat` gets a (rows, width) matrix of row positions, padded with -1 past each draw's length, and the lengths.
+    """
+    sizes = np.array([len(c) for c in clusters])
+    parts = []
+    for start in range(0, resamples, BOOTSTRAP_CHUNK):
+        picks = rng.integers(0, len(clusters), size=(min(BOOTSTRAP_CHUNK, resamples - start), len(clusters)))
+        lengths = sizes[picks].sum(axis=1)
+        idx = np.full((len(picks), int(lengths.max())), -1)
+        for row, chosen in enumerate(picks):
+            idx[row, :lengths[row]] = np.concatenate([clusters[c] for c in chosen])
+        parts.append(stat(idx, lengths))
+    return np.concatenate(parts) if parts else np.empty(0)
+
+
+def _padded(values: np.ndarray, idx: np.ndarray) -> np.ndarray:
+    return np.where(idx >= 0, values[idx], np.nan)
+
+
+def _padded_gaps(s: np.ndarray, m: np.ndarray, lengths: np.ndarray) -> np.ndarray:
+    """The top-10% / bottom-50% gap of each row of `s` (scores) and `m` (moves), NaN-padded past `lengths`.
+
+    The cuts follow `_gap` on each row's own length; padding sorts after every real score.
+    """
+    order = np.argsort(np.where(np.isnan(s), np.inf, -s), axis=1, kind="stable")
+    cum = np.cumsum(np.nan_to_num(np.take_along_axis(m, order, axis=1)), axis=1)
+    rows = np.arange(len(lengths))
+    top_n, half = np.maximum(1, lengths // 10), lengths // 2
+    top = cum[rows, top_n - 1] / top_n
+    before_half = np.where(half > 0, cum[rows, np.maximum(half, 1) - 1], 0.0)
+    bottom = (cum[rows, lengths - 1] - before_half) / (lengths - half)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(bottom > 0, top / bottom, np.nan)
+
+
+def _padded_spearman(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """`_row_spearman` over NaN-padded rows: each row's ranks and means use only its real entries."""
+    rx = pd.DataFrame(x).rank(axis=1).to_numpy(copy=True)
+    ry = pd.DataFrame(y).rank(axis=1).to_numpy(copy=True)
+    rx = np.nan_to_num(rx - np.nanmean(rx, axis=1, keepdims=True))
+    ry = np.nan_to_num(ry - np.nanmean(ry, axis=1, keepdims=True))
+    num = (rx * ry).sum(axis=1)
+    den = np.sqrt((rx * rx).sum(axis=1) * (ry * ry).sum(axis=1))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(den > 0, num / den, np.nan)
+
+
+def _day_bootstrap_ci(score: pd.Series, move: pd.Series, days: pd.Series, stat, resamples: int, level: float,
+                      seed: int) -> tuple[float, float]:
+    clusters = _day_clusters(days)
+    if len(clusters) < MIN_CI_DAYS:
+        return float("nan"), float("nan")
+    s, m = score.to_numpy(dtype=float), move.to_numpy(dtype=float)
+    draws = _per_day_resample(np.random.default_rng(seed), clusters, resamples,
+                              lambda idx, lengths: stat(_padded(s, idx), _padded(m, idx), lengths))
+    return _percentile_ci(draws, level)
+
+
+def bootstrap_gap_ci_by_day(score: pd.Series, move: pd.Series, days: pd.Series, resamples: int = 1000,
+                            level: float = 0.90, seed: int = 7) -> tuple[float, float]:
+    """Like `bootstrap_gap_ci`, but each resample draws whole event days (`days`) with replacement.
+
+    Filings on one day share its market: a CPI print or a sector selloff moves them together, so resampling them
+    one at a time treats a few days' shocks as many independent draws and gives too narrow an interval. Rows
+    without a day are their own cluster. NaN below MIN_CI_DAYS clusters, where a few days decide every draw.
+    """
+    return _day_bootstrap_ci(score, move, days, _padded_gaps, resamples, level, seed)
+
+
+def bootstrap_spearman_ci_by_day(score: pd.Series, move: pd.Series, days: pd.Series, resamples: int = 1000,
+                                 level: float = 0.90, seed: int = 7) -> tuple[float, float]:
+    """Like `bootstrap_spearman_ci`, but each resample draws whole event days, as in `bootstrap_gap_ci_by_day`."""
+    return _day_bootstrap_ci(score, move, days, lambda s, m, _: _padded_spearman(s, m), resamples, level, seed)
 
 
 def _resample(rng: np.random.Generator, n: int, resamples: int) -> np.ndarray:
