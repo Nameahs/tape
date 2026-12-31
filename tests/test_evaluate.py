@@ -2116,3 +2116,59 @@ def test_forward_lines_without_p_values_render_as_before():
     assert "shuffles" not in lines[1] and "shuffles" not in lines[2]
     r.forward.update(dict.fromkeys(keys[:2], None), **dict.fromkeys(keys[2:], float("nan")))
     assert "p=" not in format_report(r).split("Live forward period")[1]
+
+
+def test_forward_block_compares_jev_to_the_rule_over_forward_filings():
+    df = _frame(signal=2.0)
+    df["forward"] = np.arange(len(df)) < 150
+    f = evaluate(df).forward
+    fwd = df[df["forward"]]
+    flag = rule_flag(fwd["items"])
+    assert f["rule_flagged"] == int(flag.sum()) and 0 < f["rule_flagged"] < len(fwd)
+    assert f["jev_lift_same_budget"] > f["rule_lift"]  # rule flags are random here
+    assert f["lift_diff_ci_low"] < f["jev_lift_same_budget"] - f["rule_lift"] < f["lift_diff_ci_high"]
+    data = _strict_loads(evaluate(df).to_json())["forward"]
+    assert data["rule_lift"] == pytest.approx(f["rule_lift"])
+    forward = format_report(evaluate(df)).split("Live forward period")[1]
+    k = f["rule_flagged"]
+    assert f"  Item-code rule flags {k}: lift " in forward and f"; Jev top {k}: lift " in forward
+    assert "Jev minus rule: 90% CI" in forward
+
+
+def test_forward_rule_comparison_ignores_backfill_rows_and_their_order():
+    df = _frame(signal=1.0, n=200)
+    df["forward"] = np.arange(len(df)) < 80
+    # Keep every move under the cap whichever backfill rows are present, so the forward lifts are on the same scale.
+    df["abs_ar"] = df["abnormal_return"] = np.minimum(df["abs_ar"], 0.02)
+    df.loc[df.index[-5:], ["abs_ar", "abnormal_return"]] = 0.5
+    base = evaluate(df, shuffles=50).forward
+    more = pd.concat([df, _frame(signal=0.0, n=150, seed=9).assign(
+        accession_no=lambda d: "b" + d["accession_no"], forward=False, items="2.02")], ignore_index=True)
+    more = more.sample(frac=1.0, random_state=4)
+    after = evaluate(more, shuffles=50).forward
+    for key in ("rule_flagged", "rule_lift", "jev_lift_same_budget", "lift_diff_ci_low", "lift_diff_ci_high"):
+        assert after[key] == pytest.approx(base[key]), key
+
+
+def test_forward_rule_lifts_are_undefined_when_the_rule_flags_no_forward_filing():
+    df = _frame(signal=2.0)
+    df["forward"] = np.arange(len(df)) < 100
+    df.loc[df["forward"], "items"] = "8.01"
+    r = evaluate(df, shuffles=50)
+    f = r.forward
+    assert r.rule_flagged > 0  # the backfill still has rule flags
+    assert f["rule_flagged"] == 0 and math.isnan(f["rule_lift"]) and math.isnan(f["jev_lift_same_budget"])
+    assert math.isnan(f["lift_diff_ci_low"]) and math.isnan(f["lift_diff_ci_high"])
+    data = _strict_loads(r.to_json())["forward"]
+    assert data["rule_lift"] is None and data["jev_lift_same_budget"] is None
+    forward = format_report(r).split("Live forward period")[1]
+    assert "Item-code rule flags 0: lift n/a; Jev top 0: lift n/a; Jev minus rule: 90% CI n/a" in forward
+
+
+def test_forward_lines_skip_the_rule_comparison_in_older_reports():
+    df = _frame(signal=2.0)
+    df["forward"] = np.arange(len(df)) < 100
+    r = evaluate(df, shuffles=50)
+    for key in ("rule_flagged", "rule_lift", "jev_lift_same_budget", "lift_diff_ci_low", "lift_diff_ci_high"):
+        del r.forward[key]
+    assert "Item-code rule" not in format_report(r).split("Live forward period")[1]

@@ -454,7 +454,8 @@ class Report:
     # The live forward period: filings scored before their event day's close (see is_forward), the ones Jev can't
     # have seen the outcome of in training. forward_n counts them whatever their number; `forward` repeats the
     # headline metrics over just them (n, gap_ratio and gap_ci_low/high, spearman and spearman_ci_low/high,
-    # hit_rate_top10_daily, big_move_base_rate, top10_days, hit_rate_top10_diff_ci_low/high) and is empty below
+    # hit_rate_top10_daily, big_move_base_rate, top10_days, hit_rate_top10_diff_ci_low/high, and the rule comparison:
+    # rule_flagged, rule_lift, jev_lift_same_budget, lift_diff_ci_low/high) and is empty below
     # MIN_OUTCOMES forward filings. The gap uses the full sample's cap, so it is on the same scale as gap_ratio.
     forward_n: int = 0
     forward: dict[str, float] = field(default_factory=dict)
@@ -803,14 +804,8 @@ def evaluate(df: pd.DataFrame, shuffles: int = SHUFFLES, seed: int = 7) -> Repor
     rand_gaps, rand_rhos = _shuffled(score, move, raw_move, shuffles, seed)
     day_gaps, day_rhos = _day_shuffled(score, move, raw_move, df["event_day"], shuffles, seed)
 
-    # Compare Jev to the rule at the same alert volume: flag Jev's top-k where k = rule's count.
-    flag = rule_flag(df["items"])
-    k = int(flag.sum())
-    jev_flag = pd.Series(False, index=df.index)
-    jev_flag.loc[order[:k]] = True
-
+    rule = _rule_comparison(score, move, df["items"], seed)
     ci_low, ci_high = bootstrap_gap_ci(score, move, seed=seed)
-    lift_low, lift_high = bootstrap_lift_diff_ci(score, move, flag, seed=seed)
     rho_low, rho_high = bootstrap_spearman_ci(score, raw_move, seed=seed)
 
     by_event, event_k, event_level = _by_event(df, move, seed)
@@ -834,9 +829,9 @@ def evaluate(df: pd.DataFrame, shuffles: int = SHUFFLES, seed: int = 7) -> Repor
         hit_rate_top10_daily=top10["hit_rate_top10_daily"],
         random_gap_ratio=_mean_defined(rand_gaps),
         random_spearman=_mean_defined(rand_rhos),
-        rule_flagged=k,
-        rule_lift=_lift(flag, move),
-        jev_lift_same_budget=_lift(jev_flag, move),
+        rule_flagged=int(rule["rule_flagged"]),
+        rule_lift=rule["rule_lift"],
+        jev_lift_same_budget=rule["jev_lift_same_budget"],
         by_event=by_event,
         # An unknown cost is not a zero one: averaging it in as free would pull the per-filing cost down.
         cost_per_filing_usd=float(df["cost_usd"].mean()) if df["cost_usd"].notna().any() else float("nan"),
@@ -846,8 +841,8 @@ def evaluate(df: pd.DataFrame, shuffles: int = SHUFFLES, seed: int = 7) -> Repor
         big_move_base_rate=top10["big_move_base_rate"],
         hit_rate_top10_diff_ci_low=top10["hit_rate_top10_diff_ci_low"],
         hit_rate_top10_diff_ci_high=top10["hit_rate_top10_diff_ci_high"],
-        lift_diff_ci_low=lift_low,
-        lift_diff_ci_high=lift_high,
+        lift_diff_ci_low=rule["lift_diff_ci_low"],
+        lift_diff_ci_high=rule["lift_diff_ci_high"],
         spearman_ci_low=rho_low,
         spearman_ci_high=rho_high,
         abs_ar_cap=cap,
@@ -866,6 +861,25 @@ def evaluate(df: pd.DataFrame, shuffles: int = SHUFFLES, seed: int = 7) -> Repor
         day_shuffled_spearman_p=_permutation_p(rho, day_rhos),
         shuffles=shuffles,
     )
+
+
+def _rule_comparison(score: pd.Series, move: pd.Series, items: pd.Series, seed: int) -> dict[str, float]:
+    """Jev against the item-code rule at the same alert volume: the rule's flag count k, its lift, the lift of
+    Jev's top k by score, and the 90% bootstrap interval for Jev's lift minus the rule's. Both lifts are NaN (not
+    zero) when the rule flags none or all of the rows.
+    """
+    flag = rule_flag(items)
+    k = int(flag.sum())
+    jev_flag = pd.Series(False, index=score.index)
+    jev_flag.loc[_ranked(score)[:k]] = True
+    low, high = bootstrap_lift_diff_ci(score, move, flag, seed=seed)
+    return {
+        "rule_flagged": k,
+        "rule_lift": _lift(flag, move),
+        "jev_lift_same_budget": _lift(jev_flag, move),
+        "lift_diff_ci_low": low,
+        "lift_diff_ci_high": high,
+    }
 
 
 def _top10(df: pd.DataFrame, seed: int) -> dict[str, float]:
@@ -906,6 +920,9 @@ def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int, shuffles: int 
     within-day ones shuffle only among forward filings on the same event day: the forward period covers few days,
     so a handful of heavy market days can carry most of its large moves, and scoring those days higher isn't the
     within-day ranking the digest uses. NaN when no forward day has two or more filings.
+    The rule comparison (rule_flagged, rule_lift, jev_lift_same_budget, lift_diff_ci_low/high) is recomputed over
+    the forward rows alone, k being the rule's forward flags: if Jev's full-sample edge over the rule came from
+    outcomes it saw in training, this is where it would disappear.
     """
     if len(fwd) < MIN_OUTCOMES:
         return {}
@@ -927,6 +944,7 @@ def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int, shuffles: int 
         "random_spearman_p": _permutation_p(rho, rand_rhos),
         "day_shuffled_gap_p": _permutation_p(gap, day_gaps),
         "day_shuffled_spearman_p": _permutation_p(rho, day_rhos),
+        **_rule_comparison(score, capped, fwd["items"], seed),
         **_top10(fwd, seed),
     }
 
@@ -1156,6 +1174,11 @@ def _forward_lines(r: Report) -> list[str]:
     if f.get("top10_days"):
         lines[-1] += ("; minus all: " + _diff_ci_text(f.get("hit_rate_top10_diff_ci_low"),
                                                       f.get("hit_rate_top10_diff_ci_high"), "+.0%"))
+    if "rule_flagged" in f:  # absent in reports written before the forward rule comparison
+        k = f["rule_flagged"]
+        lines.append(f"  Item-code rule flags {k}: lift {fmt_metric(f.get('rule_lift'), '.2f', 'x')}; "
+                     f"Jev top {k}: lift {fmt_metric(f.get('jev_lift_same_budget'), '.2f', 'x')}; "
+                     f"Jev minus rule: {_diff_ci_text(f.get('lift_diff_ci_low'), f.get('lift_diff_ci_high'), '+.2f')}")
     return lines
 
 
