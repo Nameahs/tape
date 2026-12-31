@@ -117,7 +117,7 @@ def test_write_shows_the_within_day_p_from_a_real_report(conn, tmp_path):
     report_path = tmp_path / "eval.json"
     report_path.write_text(evaluate(_frame(signal=1.0, n=300)).to_json(), encoding="utf-8")
     html = write(conn, tmp_path / "index.html", report_path).read_text(encoding="utf-8")
-    assert html.count(", within-day p=") == 2
+    assert html.count(", within-day p=") == 3  # the gap, the Spearman and Jev's lift at the rule's budget
 
 
 @pytest.mark.parametrize("extra", [{}, {"random_gap_p": None, "random_spearman_p": float("nan")}])
@@ -224,6 +224,8 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "random_spearman": False}, "'random_spearman' not a number"),
     ({**REPORT, "rule_lift": "1.6x"}, "'rule_lift' not a number"),
     ({**REPORT, "jev_lift_same_budget": [2.1]}, "'jev_lift_same_budget' not a number"),
+    ({**REPORT, "random_lift_p": "0.01"}, "'random_lift_p' not a number"),
+    ({**REPORT, "day_shuffled_lift_p": True}, "'day_shuffled_lift_p' not a number"),
     ({**REPORT, "hit_rate_top10_daily": "41%"}, "'hit_rate_top10_daily' not a number"),
     ({**REPORT, "big_move_base_rate": [0.38]}, "'big_move_base_rate' not a number"),
     ({**REPORT, "top10_days": "20"}, "'top10_days' not a number"),
@@ -271,6 +273,7 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "forward_n": 40, "forward": {"n": 40, "day_shuffled_spearman_p": "0.1"}},
      "forward 'day_shuffled_spearman_p' not a number"),
     ({**REPORT, "forward_n": 40, "forward": {"n": 40, "rule_lift": "1.2"}}, "forward 'rule_lift' not a number"),
+    ({**REPORT, "forward_n": 40, "forward": {"n": 40, "random_lift_p": [0.1]}}, "forward 'random_lift_p' not a number"),
     ({**REPORT, "forward_n": 40, "forward": {"n": 40, "rule_flagged": "3"}}, "forward 'rule_flagged' not a number"),
     ({**REPORT, "by_confidence": {"direction": {"median": 0.5, "low": {"n": 30, "hit_rate": "50%"},
                                                 "high": {"n": 30}}}}, "'low' half"),
@@ -908,6 +911,37 @@ def test_build_shows_the_forward_rule_comparison(conn):
     section = html.split("<h3>Live forward period</h3>")[1]
     assert ("Item-code rule (9 flags): lift 1.31x. Jev at the same alert volume: lift 1.87x. "
             "Jev minus rule, 90% CI: -0.20 to +1.10 (no clear edge either way).") in section
+
+
+def test_build_shows_the_lift_p_values_after_jevs_lift(conn):
+    html = build(conn, {**REPORT, "random_lift_p": 0.0004998, "day_shuffled_lift_p": 0.03, "shuffles": 2000}, NOW)
+    assert ("Jev at the same alert volume: lift 2.10x (p=0.0005, within-day p=0.030 over 2,000 shuffles).") in html
+    html = build(conn, {**REPORT, "random_lift_p": None, "day_shuffled_lift_p": 0.03}, NOW)
+    assert "Jev at the same alert volume: lift 2.10x (within-day p=0.030)." in html
+
+
+@pytest.mark.parametrize("extra", [{}, {"random_lift_p": None, "day_shuffled_lift_p": float("nan")}])
+def test_build_leaves_the_lift_bare_without_lift_p_values(extra, conn):
+    assert "Jev at the same alert volume: lift 2.10x.<" in build(conn, {**REPORT, **extra, "shuffles": 2000}, NOW)
+
+
+def test_build_shows_the_forward_lift_p_values(conn):
+    forward = {"n": 40, "gap_ratio": 1.4, "spearman": 0.1, "top10_days": 0, "rule_flagged": 9, "rule_lift": 1.31,
+               "jev_lift_same_budget": 1.87, "random_lift_p": 0.12, "day_shuffled_lift_p": 0.4}
+    html = build(conn, {**REPORT, "forward_n": 40, "forward": forward, "shuffles": 2000}, NOW)
+    section = html.split("<h3>Live forward period</h3>")[1]
+    assert "lift 1.87x (p=0.120, within-day p=0.400 over 2,000 shuffles)." in section
+
+
+def test_build_shows_lift_p_from_a_real_report(conn, tmp_path):
+    df = _frame(signal=2.0)
+    df["forward"] = True
+    path = tmp_path / "eval.json"
+    path.write_text(evaluate(df).to_json())
+    html = write(conn, tmp_path / "dash.html", path).read_text()
+    full, forward = html.split("<h3>Live forward period</h3>")
+    assert "x (p=0.0005, within-day p=0.0005 over 2,000 shuffles)." in full
+    assert "x (p=0.0005, within-day p=0.0005 over 2,000 shuffles)." in forward
 
 
 def test_build_shows_na_for_forward_rule_lifts_when_the_rule_flags_nothing(conn):

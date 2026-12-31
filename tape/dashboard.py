@@ -25,7 +25,7 @@ FORWARD_METRICS = ("gap_ratio", "gap_ci_low", "gap_ci_high", "spearman", "spearm
                    "hit_rate_top10_daily", "big_move_base_rate", "top10_days", "hit_rate_top10_diff_ci_low",
                    "hit_rate_top10_diff_ci_high", "random_gap_p", "random_spearman_p", "day_shuffled_gap_p",
                    "day_shuffled_spearman_p", "rule_flagged", "rule_lift", "jev_lift_same_budget", "lift_diff_ci_low",
-                   "lift_diff_ci_high")
+                   "lift_diff_ci_high", "random_lift_p", "day_shuffled_lift_p")
 # The 24 hours' filings, both seeking on idx_filings_accepted_jd (keep the exact julianday(f.accepted_at)
 # expression); tests check the plans. The recent table sorts only that window's rows.
 RECENT_SQL = """
@@ -417,10 +417,11 @@ def _shuffles_note(report: dict, p: float | None) -> str:
     return f" over {n:,.0f} shuffles"
 
 
-def _forward_p_note(report: dict, forward: dict, metric: str) -> str:
-    """"p=0.120, within-day p=0.300 over 2,000 shuffles" for the forward `metric` ("gap" or "spearman"), leaving out
-    either p-value when it is undefined or, in older reports, absent."""
-    whole, day = forward.get(f"random_{metric}_p"), forward.get(f"day_shuffled_{metric}_p")
+def _shuffle_p_note(report: dict, m: dict, metric: str) -> str:
+    """"p=0.120, within-day p=0.300 over 2,000 shuffles" for `metric` ("gap", "spearman" or "lift") of `m`, the
+    full report or its forward block, leaving out either p-value when it is undefined or, in older reports,
+    absent."""
+    whole, day = m.get(f"random_{metric}_p"), m.get(f"day_shuffled_{metric}_p")
     note = (_p_note(whole) + _p_note(day, "within-day p")).removeprefix(", ")
     shown = next((p for p in (whole, day) if _p_note(p)), None)
     return note + _shuffles_note(report, shown)
@@ -440,21 +441,24 @@ def _forward_section(report: dict) -> str:
         return f"{head}{count} so far, too few to evaluate on their own yet.</p>"
     # No shuffled mean for the forward period, just how often a shuffle of its scores (over all forward filings,
     # then within each forward day) matches or beats Jev.
-    gap_note, rho_note = (_forward_p_note(report, forward, metric) for metric in ("gap", "spearman"))
+    gap_note, rho_note = (_shuffle_p_note(report, forward, metric) for metric in ("gap", "spearman"))
     p_notes = (gap_note, rho_note)
     # The rule comparison is absent in reports written before it was computed over the forward rows.
-    rule = _rule_paragraph(forward) if _is_number(forward.get("rule_flagged")) else ""
+    rule = _rule_paragraph(report, forward) if _is_number(forward.get("rule_flagged")) else ""
     return (f"{head}{count}, so the move each is judged on was still to come when Jev scored it. "
             f'The cleaner test of the numbers above.</p><div class="tiles">{"".join(_headline_tiles(forward, p_notes))}'
             f"</div>{rule}")
 
 
-def _rule_paragraph(m: dict) -> str:
-    """The item-code rule's flag count and lift against Jev's lift at the same alert volume, for the full report or
-    its forward block, which share keys."""
+def _rule_paragraph(report: dict, m: dict) -> str:
+    """The item-code rule's flag count and lift against Jev's lift at the same alert volume, for `m`, the full
+    report or its forward block, which share keys. Jev's lift carries how often a shuffle of the scores reaches it at
+    the same k, when the report has those p-values."""
+    note = _shuffle_p_note(report, m, "lift")
     return (f'<p class="muted">Item-code rule ({m["rule_flagged"]:,.0f} flags): '
             f'lift {fmt_metric(m.get("rule_lift"), ".2f", "x")}. '
-            f'Jev at the same alert volume: lift {fmt_metric(m.get("jev_lift_same_budget"), ".2f", "x")}.'
+            f'Jev at the same alert volume: lift {fmt_metric(m.get("jev_lift_same_budget"), ".2f", "x")}'
+            f'{f" ({note})" if note else ""}.'
             f'{_lift_diff_note(m)}</p>')
 
 
@@ -581,7 +585,7 @@ def build(conn: sqlite3.Connection, report: dict | None, now: datetime | None = 
             + _by_event_table(report.get("by_event"), report.get("event_spearman_k"))
             + _by_direction_table(report.get("by_direction"), report.get("direction_ci_k"))
             + _by_confidence_table(report.get("by_confidence"))
-            + _rule_paragraph(report)
+            + _rule_paragraph(report, report)
             + _forward_section(report)
         )
 
@@ -648,7 +652,8 @@ def _report_problem(report: dict) -> str | None:
     for key in ("gap_ratio", "gap_ci_low", "gap_ci_high", "random_gap_ratio", "spearman", "random_spearman",
                 "random_gap_p", "random_spearman_p", "day_shuffled_gap_p", "day_shuffled_spearman_p",
                 "spearman_ci_low", "spearman_ci_high", "rule_lift", "jev_lift_same_budget",
-                "lift_diff_ci_low", "lift_diff_ci_high", "hit_rate_top10_daily", "big_move_base_rate", "top10_days",
+                "lift_diff_ci_low", "lift_diff_ci_high", "random_lift_p", "day_shuffled_lift_p", "hit_rate_top10_daily",
+                "big_move_base_rate", "top10_days",
                 "hit_rate_top10_diff_ci_low", "hit_rate_top10_diff_ci_high", "event_spearman_k", "event_ci_level",
                 "direction_ci_k", "direction_ci_level", "shuffles"):
         if not (report.get(key) is None or _is_number(report[key])):
