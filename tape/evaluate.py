@@ -1347,8 +1347,10 @@ def _forward_lines(r: Report) -> list[str]:
         f"{DAILY_PICKS} filings)",
     ]
     if f.get("top10_days"):
+        p = _number_or_nan(f.get("day_shuffled_hit_rate_p"))  # absent in older reports
         lines[-1] += ("; minus all: " + _diff_ci_text(f.get("hit_rate_top10_diff_ci_low"),
-                                                      f.get("hit_rate_top10_diff_ci_high"), "+.0%"))
+                                                      f.get("hit_rate_top10_diff_ci_high"), "+.0%")
+                      + _p_text(p, "within-day p") + _shuffles_text(r, p))
     if "rule_flagged" in f:  # absent in reports written before the forward rule comparison
         k = f["rule_flagged"]
         lines.append(f"  Item-code rule flags {k}: lift {fmt_metric(f.get('rule_lift'), '.2f', 'x')}; "
@@ -1442,10 +1444,12 @@ def _vs_all_text(rate: float) -> str:
 
 
 def _top10_diff_text(r: Report) -> str:
-    """"; minus all, 90% CI ..." after the top-10 line, or nothing when there are no qualifying days."""
+    """"; minus all, 90% CI ..., within-day p=..." after the top-10 line, or nothing when there are no qualifying
+    days."""
     if r.top10_days == 0:
         return ""
-    return f"; minus all: {_diff_ci_text(r.hit_rate_top10_diff_ci_low, r.hit_rate_top10_diff_ci_high, '+.0%')}"
+    return (f"; minus all: {_diff_ci_text(r.hit_rate_top10_diff_ci_low, r.hit_rate_top10_diff_ci_high, '+.0%')}"
+            f"{_p_text(r.day_shuffled_hit_rate_p, 'within-day p')}{_shuffles_text(r, r.day_shuffled_hit_rate_p)}")
 
 
 def _base_text(rate: float | None, over: str) -> str:

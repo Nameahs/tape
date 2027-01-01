@@ -57,6 +57,7 @@ from tape.evaluate import (
     spearman,
     winsorize,
 )
+from tape.fmt import fmt_p
 from tests.conftest import make_filing, make_score
 
 # Mon Oct 5 to Mon Oct 12, 2026; Fri Oct 9 traded, then the weekend.
@@ -1322,6 +1323,26 @@ def test_top10_hit_rate_p_is_small_when_the_picks_are_the_movers():
     r = evaluate(_frame(signal=2.0, n=400))
     assert r.hit_rate_top10_daily > r.big_move_base_rate
     assert r.day_shuffled_hit_rate_p < 0.01
+
+
+def test_top10_hit_rate_p_follows_the_interval_in_the_text_report():
+    df = _frame(signal=2.0, n=400)
+    df["forward"] = df["event_day"] <= "2026-09-10"
+    r = evaluate(df, shuffles=500)
+    text = format_report(r)
+    full = next(line for line in text.splitlines() if line.startswith("Top-10 daily picks"))
+    assert full.endswith(f", within-day p={fmt_p(r.day_shuffled_hit_rate_p)} over 500 shuffles")
+    forward = next(line for line in text.split("Live forward period")[1].splitlines() if "Top-10 daily" in line)
+    assert forward.endswith(f", within-day p={fmt_p(r.forward['day_shuffled_hit_rate_p'])} over 500 shuffles")
+
+
+def test_forward_top10_line_leaves_out_a_p_older_reports_lack():
+    df = _frame(signal=2.0)
+    df["forward"] = True
+    r = evaluate(df)
+    del r.forward["day_shuffled_hit_rate_p"]
+    forward = format_report(r).split("Live forward period")[1]
+    assert "minus all: 90% CI" in forward and "within-day p=" not in forward.split("Top-10 daily")[1].splitlines()[0]
 
 
 def test_top10_hit_rate_p_is_away_from_zero_without_signal():

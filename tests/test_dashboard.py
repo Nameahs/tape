@@ -117,7 +117,8 @@ def test_write_shows_the_within_day_p_from_a_real_report(conn, tmp_path):
     report_path = tmp_path / "eval.json"
     report_path.write_text(evaluate(_frame(signal=1.0, n=300)).to_json(), encoding="utf-8")
     html = write(conn, tmp_path / "index.html", report_path).read_text(encoding="utf-8")
-    assert html.count(", within-day p=") == 3  # the gap, the Spearman and Jev's lift at the rule's budget
+    # The gap, the Spearman, Jev's lift at the rule's budget and the top-10 hit rate.
+    assert html.count(", within-day p=") == 4
 
 
 @pytest.mark.parametrize("extra", [{}, {"random_gap_p": None, "random_spearman_p": float("nan")}])
@@ -231,6 +232,7 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "top10_days": "20"}, "'top10_days' not a number"),
     ({**REPORT, "hit_rate_top10_diff_ci_low": "4%"}, "'hit_rate_top10_diff_ci_low' not a number"),
     ({**REPORT, "hit_rate_top10_diff_ci_high": [0.15]}, "'hit_rate_top10_diff_ci_high' not a number"),
+    ({**REPORT, "day_shuffled_hit_rate_p": "0.01"}, "'day_shuffled_hit_rate_p' not a number"),
     ({**REPORT, "lift_diff_ci_low": "0.1"}, "'lift_diff_ci_low' not a number"),
     ({**REPORT, "lift_diff_ci_high": [0.4]}, "'lift_diff_ci_high' not a number"),
     ({**REPORT, "spearman_ci_low": "0.05"}, "'spearman_ci_low' not a number"),
@@ -276,6 +278,8 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "forward_n": 40, "forward": {"n": 40, "rule_lift": "1.2"}}, "forward 'rule_lift' not a number"),
     ({**REPORT, "forward_n": 40, "forward": {"n": 40, "random_lift_p": [0.1]}}, "forward 'random_lift_p' not a number"),
     ({**REPORT, "forward_n": 40, "forward": {"n": 40, "rule_flagged": "3"}}, "forward 'rule_flagged' not a number"),
+    ({**REPORT, "forward_n": 40, "forward": {"n": 40, "day_shuffled_hit_rate_p": True}},
+     "forward 'day_shuffled_hit_rate_p' not a number"),
     ({**REPORT, "by_confidence": {"direction": {"median": 0.5, "low": {"n": 30, "hit_rate": "50%"},
                                                 "high": {"n": 30}}}}, "'low' half"),
 ])
@@ -595,6 +599,29 @@ def test_build_top10_tile_shows_the_interval_over_the_base_rate(low, high, text,
                         "hit_rate_top10_diff_ci_low": low, "hit_rate_top10_diff_ci_high": high}, NOW)
     tile = html[html.index("Top-10 daily picks &gt; 3%"):].split("</div>")[0]
     assert tile.endswith(f'20 days; minus all, 90% CI {text}</span>')
+
+
+@pytest.mark.parametrize(("extra", "tail"), [
+    ({"day_shuffled_hit_rate_p": 0.0123, "shuffles": 2000}, "+4% to +15%, within-day p=0.012 over 2,000 shuffles"),
+    ({"day_shuffled_hit_rate_p": 0.0123}, "+4% to +15%, within-day p=0.012"),
+    ({"day_shuffled_hit_rate_p": None, "shuffles": 2000}, "+4% to +15%"),
+    ({"day_shuffled_hit_rate_p": float("nan")}, "+4% to +15%"),
+    ({}, "+4% to +15%"),
+])
+def test_build_top10_tile_shows_the_within_day_p(extra, tail, conn):
+    html = build(conn, {**REPORT, "hit_rate_top10_daily": 0.41, "big_move_base_rate": 0.38, "top10_days": 20,
+                        "hit_rate_top10_diff_ci_low": 0.04, "hit_rate_top10_diff_ci_high": 0.15, **extra}, NOW)
+    tile = html[html.index("Top-10 daily picks &gt; 3%"):].split("</div>")[0]
+    assert tile.endswith(f"20 days; minus all, 90% CI {tail}</span>")
+
+
+def test_build_forward_top10_tile_uses_the_reports_shuffle_count(conn):
+    forward = {"n": 200, "hit_rate_top10_daily": 0.6, "big_move_base_rate": 0.4, "top10_days": 10,
+               "hit_rate_top10_diff_ci_low": 0.1, "hit_rate_top10_diff_ci_high": 0.3, "day_shuffled_hit_rate_p": 0.004}
+    html = build(conn, {**REPORT, "shuffles": 2000, "forward_n": 200, "forward": forward}, NOW)
+    section = html.split("<h3>Live forward period</h3>")[1]
+    tile = section[section.index("Top-10 daily picks &gt; 3%"):].split("</div>")[0]
+    assert tile.endswith("10 days; minus all, 90% CI +10% to +30%, within-day p=0.004 over 2,000 shuffles</span>")
 
 
 def test_build_top10_tile_has_no_interval_without_a_qualifying_day(conn):
