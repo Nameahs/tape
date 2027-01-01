@@ -1,3 +1,4 @@
+import dataclasses
 import json
 from datetime import UTC, datetime
 
@@ -6,18 +7,26 @@ import pytest
 from tape import db
 from tape.dashboard import (
     BRIEFED_NOW_SQL,
+    CONFIDENCE_DIFF,
+    CONFIDENCE_METRICS,
     DAILY_SQL,
+    DIRECTION_METRICS,
+    EVENT_METRICS,
+    FORWARD_METRICS,
     RECENT_SQL,
+    REPORT_METRICS,
+    REQUIRED_METRICS,
     SPEND_SQL,
+    UNCHECKED_REPORT_FIELDS,
     _daily,
     _daily_chart,
     _recent,
     build,
     write,
 )
-from tape.evaluate import evaluate
+from tape.evaluate import Report, evaluate
 from tests.conftest import make_filing, make_score
-from tests.test_evaluate import _frame
+from tests.test_evaluate import _confident, _frame
 
 NOW = datetime(2026, 10, 13, 22, 0, tzinfo=UTC)
 REPORT = {
@@ -253,6 +262,7 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01, "material_hit_rate": 0.6}}}, "direction 'bad'"),
     ({**REPORT, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01, "material_n": 7,
                                          "material_hit_rate": "60%"}}}, "direction 'bad'"),
+    ({**REPORT, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01, "material_n": "7"}}}, "direction 'bad'"),
     ({**REPORT, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01, "base_rate": "47%"}}}, "direction 'bad'"),
     ({**REPORT, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01, "material_base_rate": [0.5]}}}, "direction 'bad'"),
     ({**REPORT, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01, "hit_diff_ci_low": "5%"}}}, "direction 'bad'"),
@@ -994,3 +1004,48 @@ def test_build_leaves_out_the_forward_rule_comparison_in_older_reports(conn):
     forward = {"n": 40, "gap_ratio": 1.4, "spearman": 0.1, "top10_days": 0}
     html = build(conn, {**REPORT, "forward_n": 40, "forward": forward}, NOW)
     assert "Item-code rule" not in html.split("<h3>Live forward period</h3>")[1]
+
+
+def _numeric_report_fields() -> set[str]:
+    # Report's annotations are strings (from __future__ import annotations).
+    return {f.name for f in dataclasses.fields(Report) if f.type in ("int", "float", int, float)}
+
+
+def test_every_numeric_report_field_is_validated_or_deliberately_left_out():
+    listed = set(REQUIRED_METRICS) | set(REPORT_METRICS)
+    missing = _numeric_report_fields() - listed - set(UNCHECKED_REPORT_FIELDS)
+    assert not missing, f"add to REPORT_METRICS, or to UNCHECKED_REPORT_FIELDS if build() never formats it: {missing}"
+
+
+def test_validation_lists_name_only_real_report_fields():
+    # A typo or a field renamed in Report would leave the real key unchecked while this list still looks complete.
+    fields = _numeric_report_fields()
+    listed = [*REQUIRED_METRICS, *REPORT_METRICS, *UNCHECKED_REPORT_FIELDS]
+    assert set(listed) <= fields
+    assert len(listed) == len(set(listed))
+
+
+def test_every_forward_metric_the_evaluator_writes_is_validated():
+    df = _frame(signal=1.0, n=400)
+    df["forward"] = [i % 4 != 0 for i in range(len(df))]
+    forward = evaluate(df, shuffles=50).forward
+    assert forward  # enough forward rows for the block, so the test sees every key it writes
+    missing = set(forward) - {"n"} - set(FORWARD_METRICS)
+    assert not missing, f"add to FORWARD_METRICS: {missing}"
+
+
+def test_every_nested_metric_the_evaluator_writes_is_validated():
+    df = _confident()
+    df["event"] = ["mna", "other"] * (len(df) // 2)
+    r = evaluate(df, shuffles=50)
+    assert r.by_event and r.by_direction and r.by_confidence  # every nested block the page reads is present
+    for ev, v in r.by_event.items():
+        assert not set(v) - {"n", "mean_abs_ar"} - set(EVENT_METRICS), f"add to EVENT_METRICS ({ev})"
+    for label, v in r.by_direction.items():
+        assert not set(v) - {"n", "mean_ar"} - set(DIRECTION_METRICS), f"add to DIRECTION_METRICS ({label})"
+    for answer, split in r.by_confidence.items():
+        assert answer in CONFIDENCE_METRICS, f"add {answer!r} to CONFIDENCE_METRICS"
+        diff = CONFIDENCE_DIFF[answer][0]
+        assert set(split) <= {"median", "low", "high", f"{diff}_low", f"{diff}_high"}
+        for half in ("low", "high"):
+            assert set(split[half]) - {"n"} <= set(CONFIDENCE_METRICS[answer]), f"add to CONFIDENCE_METRICS[{answer!r}]"
