@@ -416,7 +416,7 @@ def _headline_tiles(m: dict, random: tuple[str, str] | None = None, report: dict
     """
     gap_note, rho_note = random or ("", "")
     report = m if report is None else report
-    # The forward block's intervals resample whole event days; absent in the full report and older forward blocks.
+    # The gap and Spearman intervals resample whole event days; ci_days is absent in reports written before they did.
     days = m.get("ci_days")
     over = f" over {days:,.0f} days" if _is_number(days) else ""
     ci = fmt_metric(m.get("gap_ci_low"), ".2f"), fmt_metric(m.get("gap_ci_high"), ".2f")
