@@ -34,6 +34,7 @@ from tape.evaluate import (
     _permutation_p,
     _row_spearman,
     _shuffled,
+    _top10_shuffled_rates,
     bootstrap_gap_ci,
     bootstrap_gap_ci_by_day,
     bootstrap_hit_diff_ci,
@@ -1315,6 +1316,64 @@ def test_big_move_base_rate_can_match_a_useless_ranking():
     # No signal: the picks are a random draw from each day, so the hit rate should sit near the base rate.
     r = evaluate(_frame(signal=0.0, n=4000))
     assert r.hit_rate_top10_daily == pytest.approx(r.big_move_base_rate, abs=0.08)
+
+
+def test_top10_hit_rate_p_is_small_when_the_picks_are_the_movers():
+    r = evaluate(_frame(signal=2.0, n=400))
+    assert r.hit_rate_top10_daily > r.big_move_base_rate
+    assert r.day_shuffled_hit_rate_p < 0.01
+
+
+def test_top10_hit_rate_p_is_away_from_zero_without_signal():
+    r = evaluate(_frame(signal=0.0, n=400, seed=3))
+    assert r.day_shuffled_hit_rate_p > 0.1
+
+
+def test_top10_hit_rate_p_reaches_its_floor_for_a_perfect_within_day_ranking():
+    df = _frame(signal=0.0, n=400)  # 20 days of 20 filings
+    df["abs_ar"] = np.where(df.groupby("event_day")["materiality"].rank(ascending=False) <= 10, 0.08, 0.005)
+    df["abnormal_return"] = df["abs_ar"]
+    r = evaluate(df, shuffles=200)
+    # Picking all 200 movers by chance is essentially impossible, so only the observed rate itself counts.
+    assert r.day_shuffled_hit_rate_p == pytest.approx(1 / 201)
+
+
+def test_top10_hit_rate_p_keeps_nlargests_tie_rule():
+    # Every score tied: nlargest picks each day's first ten rows, and so does every shuffle, so none can differ.
+    df = _frame(signal=1.0, n=400)
+    df["materiality"] = 3.0
+    r = evaluate(df, shuffles=100)
+    assert r.day_shuffled_hit_rate_p == 1.0
+    assert _top10_shuffled_rates([np.full(12, 3.0)], [np.arange(12) < 10], 5, seed=7) == [1.0] * 5
+
+
+def test_top10_hit_rate_p_is_null_without_a_busy_day():
+    df = _frame(signal=1.0, n=200)
+    df["event_day"] = [f"2026-09-{1 + i % 25:02d}" for i in range(200)]  # 8 filings a day
+    r = evaluate(df)
+    assert math.isnan(r.day_shuffled_hit_rate_p)
+    assert _strict_loads(r.to_json())["day_shuffled_hit_rate_p"] is None
+    assert _top10_shuffled_rates([], [], 100, seed=7) == []
+
+
+def test_forward_top10_hit_rate_p_ignores_backfill_rows():
+    df = _frame(signal=2.0)
+    df["forward"] = df["event_day"] <= "2026-09-10"  # 20 filings on each of 10 days
+    r = evaluate(df)
+    assert r.forward["top10_days"] == 10 and r.forward["day_shuffled_hit_rate_p"] < 0.05
+    noisy = df.copy()
+    back = ~noisy["forward"]
+    noisy.loc[back, "materiality"] = np.random.default_rng(9).permutation(noisy.loc[back, "materiality"].to_numpy())
+    assert evaluate(noisy).forward["day_shuffled_hit_rate_p"] == r.forward["day_shuffled_hit_rate_p"]
+
+
+def test_top10_shuffles_stay_fast_on_a_year_of_busy_days():
+    rng = np.random.default_rng(7)
+    scores = [rng.uniform(1, 5, 60) for _ in range(250)]
+    movers = [rng.random(60) < 0.3 for _ in range(250)]
+    start = time_module.perf_counter()
+    _top10_shuffled_rates(scores, movers, 2000, seed=7)
+    assert time_module.perf_counter() - start < 3
 def test_format_report_says_na_when_no_score_has_a_latency():
     df = _frame(signal=1.0, n=200)
     df["latency_ms"] = None
