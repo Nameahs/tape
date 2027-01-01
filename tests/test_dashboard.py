@@ -88,6 +88,16 @@ def test_build_shows_spearman_interval(conn):
     assert "90% CI -0.04 to 0.20, random " in html
 
 
+def test_build_says_how_many_days_the_headline_intervals_resample(conn):
+    report = {**REPORT, "gap_ci_low": 1.9, "gap_ci_high": 2.95, "spearman_ci_low": 0.05, "spearman_ci_high": 0.23,
+              "ci_days": 240}
+    html = build(conn, report, NOW)
+    assert "90% CI 1.90-2.95x over 240 days, random 1.00x" in html
+    assert "90% CI 0.05 to 0.23 over 240 days, random " in html
+    # The filing-level intervals kept for comparison aren't shown, and a bad one doesn't take the page down.
+    assert "0.11" not in build(conn, {**report, "gap_ci_iid_low": 0.11, "gap_ci_iid_high": "x"}, NOW)
+
+
 def test_build_shows_permutation_p_next_to_the_random_baseline(conn):
     html = build(conn, {**REPORT, "random_gap_p": 0.004975, "random_spearman_p": 0.31}, NOW)
     assert "random 1.00x, p=0.005" in html and "random 0.00, p=0.310" in html
@@ -224,6 +234,7 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "gap_ratio": "2.4"}, "'gap_ratio' not a number"),
     ({**REPORT, "gap_ci_low": "1.9"}, "'gap_ci_low' not a number"),
     ({**REPORT, "gap_ci_high": [3.1]}, "'gap_ci_high' not a number"),
+    ({**REPORT, "ci_days": "240"}, "'ci_days' not a number"),
     ({**REPORT, "random_gap_ratio": {"value": 1.0}}, "'random_gap_ratio' not a number"),
     ({**REPORT, "spearman": "0.21"}, "'spearman' not a number"),
     ({**REPORT, "random_gap_p": "0.03"}, "'random_gap_p' not a number"),

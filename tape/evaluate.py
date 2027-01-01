@@ -418,6 +418,15 @@ class Report:
     # before it existed).
     spearman_ci_low: float = float("nan")
     spearman_ci_high: float = float("nan")
+    # gap_ci_low/high and spearman_ci_low/high resample whole event days, ci_days of them (each filing without a
+    # day counting one), since filings on one day share its market; n/a below MIN_CI_DAYS. 0 in reports written
+    # before they did. The *_ci_iid_low/high pairs are the same intervals resampling one filing at a time, as
+    # reports before ci_days did, kept for one release so the change in width is visible.
+    ci_days: int = 0
+    gap_ci_iid_low: float = float("nan")
+    gap_ci_iid_high: float = float("nan")
+    spearman_ci_iid_low: float = float("nan")
+    spearman_ci_iid_high: float = float("nan")
     # Cap applied to |abnormal return| before the mean-based metrics, and how many filings it cut down.
     abs_ar_cap: float = float("nan")
     capped: int = 0
@@ -929,8 +938,11 @@ def evaluate(df: pd.DataFrame, shuffles: int = SHUFFLES, seed: int = 7) -> Repor
     k = int(rule["rule_flagged"])
     rand_gaps, rand_rhos, rand_lifts = _shuffled(score, move, raw_move, shuffles, seed, k)
     day_gaps, day_rhos, day_lifts = _day_shuffled(score, move, raw_move, df["event_day"], shuffles, seed, k)
-    ci_low, ci_high = bootstrap_gap_ci(score, move, seed=seed)
-    rho_low, rho_high = bootstrap_spearman_ci(score, raw_move, seed=seed)
+    days = df["event_day"]
+    ci_low, ci_high = bootstrap_gap_ci_by_day(score, move, days, seed=seed)
+    rho_low, rho_high = bootstrap_spearman_ci_by_day(score, raw_move, days, seed=seed)
+    iid_low, iid_high = bootstrap_gap_ci(score, move, seed=seed)
+    iid_rho_low, iid_rho_high = bootstrap_spearman_ci(score, raw_move, seed=seed)
 
     by_event, event_k, event_level = _by_event(df, move, seed)
     by_direction, direction_k, direction_level = _by_direction(df["direction"], df["abnormal_return"],
@@ -969,6 +981,11 @@ def evaluate(df: pd.DataFrame, shuffles: int = SHUFFLES, seed: int = 7) -> Repor
         lift_diff_ci_high=rule["lift_diff_ci_high"],
         spearman_ci_low=rho_low,
         spearman_ci_high=rho_high,
+        ci_days=len(_day_clusters(days)),
+        gap_ci_iid_low=iid_low,
+        gap_ci_iid_high=iid_high,
+        spearman_ci_iid_low=iid_rho_low,
+        spearman_ci_iid_high=iid_rho_high,
         abs_ar_cap=cap,
         capped=capped,
         by_direction=by_direction,
@@ -1512,17 +1529,22 @@ def _cap_text(r: Report) -> str:
             f"{r.capped:,} filing{'s' if r.capped != 1 else ''} capped")
 
 
+def _days_text(r: Report) -> str:
+    """" over 240 days" after a day-clustered interval, or nothing for a report written before they were."""
+    return f" over {r.ci_days:,} days" if r.ci_days else ""
+
+
 def _ci_text(r: Report) -> str:
     if not (math.isfinite(r.gap_ci_low) and math.isfinite(r.gap_ci_high)):
         return "90% CI n/a"
-    return f"90% CI {r.gap_ci_low:.2f}-{r.gap_ci_high:.2f}x"
+    return f"90% CI {r.gap_ci_low:.2f}-{r.gap_ci_high:.2f}x{_days_text(r)}"
 
 
 def _spearman_ci_text(r: Report) -> str:
     # "to" rather than a dash: either bound can be negative.
     if not (math.isfinite(r.spearman_ci_low) and math.isfinite(r.spearman_ci_high)):
         return "90% CI n/a"
-    return f"90% CI {r.spearman_ci_low:.2f} to {r.spearman_ci_high:.2f}"
+    return f"90% CI {r.spearman_ci_low:.2f} to {r.spearman_ci_high:.2f}{_days_text(r)}"
 
 
 def _cost_text(r: Report) -> str:
