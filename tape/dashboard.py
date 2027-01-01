@@ -20,7 +20,24 @@ ET = ZoneInfo("America/New_York")
 DAILY_DAYS = 14
 # The materiality buckets `tape evaluate` writes, in score order. The chart has a column for each.
 SCORE_BUCKETS = ("1", "2", "3", "4", "5")
-# What the forward-period tiles format from the report's `forward` block; _report_problem checks each.
+# Top-level report metrics build() needs: without them there is no evaluation section to draw.
+REQUIRED_METRICS = ("n", "rule_flagged")
+# Optional top-level metrics build() formats; _report_problem checks each. Undefined ones are null, and some are
+# absent in older reports. Every top-level metric build() formats belongs here (or in REQUIRED_METRICS), or a bad
+# value reaches fmt_metric and takes down the whole page; tests compare this to the fields of Report.
+REPORT_METRICS = ("gap_ratio", "gap_ci_low", "gap_ci_high", "random_gap_ratio", "spearman", "random_spearman",
+                  "random_gap_p", "random_spearman_p", "day_shuffled_gap_p", "day_shuffled_spearman_p",
+                  "spearman_ci_low", "spearman_ci_high", "rule_lift", "jev_lift_same_budget", "lift_diff_ci_low",
+                  "lift_diff_ci_high", "random_lift_p", "day_shuffled_lift_p", "hit_rate_top10_daily",
+                  "big_move_base_rate", "top10_days", "hit_rate_top10_diff_ci_low", "hit_rate_top10_diff_ci_high",
+                  "day_shuffled_hit_rate_p", "event_spearman_k", "event_ci_level", "direction_ci_k",
+                  "direction_ci_level", "shuffles")
+# Numeric top-level fields of Report that _report_problem leaves to their reader: the notes that show them check
+# each value themselves and drop just that note (forward_n has its own check), and the rest the page never reads.
+UNCHECKED_REPORT_FIELDS = ("forward_n", "abs_ar_cap", "capped", "unpriced", "no_ticker", "same_day_folded",
+                           "top10_mean", "bottom50_mean", "cost_per_filing_usd", "median_latency_ms", "cost_unknown")
+# What the forward-period tiles format from the report's `forward` block; _report_problem checks each, and tests
+# check that every key the evaluator writes there (but n) is listed.
 FORWARD_METRICS = ("gap_ratio", "gap_ci_low", "gap_ci_high", "spearman", "spearman_ci_low", "spearman_ci_high",
                    "hit_rate_top10_daily", "big_move_base_rate", "top10_days", "hit_rate_top10_diff_ci_low",
                    "hit_rate_top10_diff_ci_high", "random_gap_p", "random_spearman_p", "day_shuffled_gap_p",
@@ -653,19 +670,10 @@ def _is_number(x: object) -> bool:
 
 def _report_problem(report: dict) -> str | None:
     """What build() would trip over, if anything. Optional metrics may be missing or null; they show as n/a."""
-    for key in ("n", "rule_flagged"):
+    for key in REQUIRED_METRICS:
         if not _is_number(report.get(key)):
             return f"{key!r} missing or not a number"
-    # Optional: undefined metrics are null, and some are absent in older reports. Every top-level metric
-    # build() formats belongs here, or a bad value reaches fmt_metric and takes down the whole page.
-    for key in ("gap_ratio", "gap_ci_low", "gap_ci_high", "random_gap_ratio", "spearman", "random_spearman",
-                "random_gap_p", "random_spearman_p", "day_shuffled_gap_p", "day_shuffled_spearman_p",
-                "spearman_ci_low", "spearman_ci_high", "rule_lift", "jev_lift_same_budget",
-                "lift_diff_ci_low", "lift_diff_ci_high", "random_lift_p", "day_shuffled_lift_p", "hit_rate_top10_daily",
-                "big_move_base_rate", "top10_days",
-                "hit_rate_top10_diff_ci_low", "hit_rate_top10_diff_ci_high", "day_shuffled_hit_rate_p",
-                "event_spearman_k", "event_ci_level",
-                "direction_ci_k", "direction_ci_level", "shuffles"):
+    for key in REPORT_METRICS:
         if not (report.get(key) is None or _is_number(report[key])):
             return f"{key!r} not a number"
     by_score = report.get("by_score")
