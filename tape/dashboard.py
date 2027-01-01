@@ -31,11 +31,12 @@ REPORT_METRICS = ("gap_ratio", "gap_ci_low", "gap_ci_high", "random_gap_ratio", 
                   "lift_diff_ci_high", "random_lift_p", "day_shuffled_lift_p", "hit_rate_top10_daily",
                   "big_move_base_rate", "top10_days", "hit_rate_top10_diff_ci_low", "hit_rate_top10_diff_ci_high",
                   "day_shuffled_hit_rate_p", "event_spearman_k", "event_ci_level", "direction_ci_k",
-                  "direction_ci_level", "shuffles")
+                  "direction_ci_level", "shuffles", "ci_days")
 # Numeric top-level fields of Report that _report_problem leaves to their reader: the notes that show them check
 # each value themselves and drop just that note (forward_n has its own check), and the rest the page never reads.
 UNCHECKED_REPORT_FIELDS = ("forward_n", "abs_ar_cap", "capped", "unpriced", "no_ticker", "same_day_folded",
-                           "top10_mean", "bottom50_mean", "cost_per_filing_usd", "median_latency_ms", "cost_unknown")
+                           "top10_mean", "bottom50_mean", "cost_per_filing_usd", "median_latency_ms", "cost_unknown",
+                           "gap_ci_iid_low", "gap_ci_iid_high", "spearman_ci_iid_low", "spearman_ci_iid_high")
 # Optional metrics of a by_event entry, besides its required n and mean_abs_ar; checked the same way.
 EVENT_METRICS = ("spearman", "spearman_ci_low", "spearman_ci_high")
 # What the forward-period tiles format from the report's `forward` block; _report_problem checks each, and tests

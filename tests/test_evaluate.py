@@ -908,6 +908,67 @@ def test_day_clustered_intervals_are_wider_when_moves_share_a_day_shock():
         assert day_hi - day_lo > 1.3 * (hi - lo)
 
 
+def test_full_sample_intervals_resample_whole_days():
+    df = _frame(signal=2.0)
+    r = evaluate(df)
+    ordered = df.sort_values("accession_no", kind="stable").reset_index(drop=True)
+    move = winsorize(ordered["abs_ar"])[0]
+    score, days = ordered["materiality"], ordered["event_day"]
+    assert r.ci_days == 20
+    assert (r.gap_ci_low, r.gap_ci_high) == pytest.approx(bootstrap_gap_ci_by_day(score, move, days))
+    assert (r.spearman_ci_low, r.spearman_ci_high) == pytest.approx(
+        bootstrap_spearman_ci_by_day(score, ordered["abs_ar"], days))
+    # The filing-level intervals stay in the report for one release, so the shift in width is visible.
+    assert (r.gap_ci_iid_low, r.gap_ci_iid_high) == pytest.approx(bootstrap_gap_ci(score, move))
+    assert (r.spearman_ci_iid_low, r.spearman_ci_iid_high) == pytest.approx(
+        bootstrap_spearman_ci(score, ordered["abs_ar"]))
+    data = _strict_loads(r.to_json())
+    assert data["ci_days"] == 20 and data["gap_ci_iid_low"] == pytest.approx(r.gap_ci_iid_low)
+    headline = format_report(r).split("Live forward period")[0]
+    assert f"90% CI {r.gap_ci_low:.2f}-{r.gap_ci_high:.2f}x over 20 days" in headline
+    assert f"90% CI {r.spearman_ci_low:.2f} to {r.spearman_ci_high:.2f} over 20 days" in headline
+
+
+def test_full_sample_intervals_widen_when_moves_share_a_day_shock():
+    r = evaluate(_day_shock_frame())
+    assert r.gap_ci_high - r.gap_ci_low > 1.3 * (r.gap_ci_iid_high - r.gap_ci_iid_low)
+    assert r.spearman_ci_high - r.spearman_ci_low > 1.3 * (r.spearman_ci_iid_high - r.spearman_ci_iid_low)
+
+
+def test_full_sample_intervals_are_na_below_min_ci_days():
+    df = _frame(signal=2.0, n=MIN_OUTCOMES * 3)
+    df["event_day"] = [f"2026-09-{1 + i % (MIN_CI_DAYS - 1):02d}" for i in range(len(df))]
+    r = evaluate(df)
+    assert r.ci_days == MIN_CI_DAYS - 1 and math.isfinite(r.gap_ratio)
+    assert math.isnan(r.gap_ci_low) and math.isnan(r.spearman_ci_high)
+    assert math.isfinite(r.gap_ci_iid_low) and math.isfinite(r.spearman_ci_iid_high)
+    assert _strict_loads(r.to_json())["gap_ci_low"] is None
+    headline = format_report(r).split("Live forward period")[0]
+    assert headline.count("90% CI n/a") == 2 and "nan" not in headline
+
+
+def test_format_report_leaves_days_off_intervals_in_older_reports():
+    r = evaluate(_frame(signal=2.0))
+    r.ci_days = 0  # a report written before the full-sample intervals resampled days
+    assert " days;" not in format_report(r).split("Live forward period")[0]
+
+
+def test_day_clustered_intervals_cost_about_the_same_as_the_iid_ones_on_a_year():
+    # A year of filings: the day-clustered draws stack each resample's days in a Python loop, which must not make
+    # the headline intervals much slower than the filing-level ones they replace.
+    df = _frame(signal=1.0, n=15000)
+    df["event_day"] = [f"d{i % 250:03d}" for i in range(len(df))]
+    score, move, days = df["materiality"], df["abs_ar"], df["event_day"]
+    start = time_module.perf_counter()
+    bootstrap_gap_ci(score, move)
+    bootstrap_spearman_ci(score, move)
+    iid = time_module.perf_counter() - start
+    start = time_module.perf_counter()
+    bootstrap_gap_ci_by_day(score, move, days)
+    bootstrap_spearman_ci_by_day(score, move, days)
+    assert time_module.perf_counter() - start < 1.5 * iid + 1
+
+
 def test_day_clustered_intervals_match_the_iid_ones_with_one_filing_a_day():
     df = _frame(signal=1.0, n=400)
     df["event_day"] = [f"d{i:04d}" for i in range(len(df))]
@@ -949,9 +1010,9 @@ def test_day_clustered_intervals_are_nan_below_min_ci_days():
 
 def test_format_report_prints_the_spearman_interval():
     r = replace(evaluate(_frame(signal=1.0, n=200)), spearman=0.142, spearman_ci_low=0.05, spearman_ci_high=0.23)
-    assert "Spearman score vs move: 0.142  (90% CI 0.05 to 0.23; random " in format_report(r)
+    assert "Spearman score vs move: 0.142  (90% CI 0.05 to 0.23 over 20 days; random " in format_report(r)
     r = replace(r, spearman_ci_low=-0.04)
-    assert "(90% CI -0.04 to 0.23; random " in format_report(r)
+    assert "(90% CI -0.04 to 0.23 over 20 days; random " in format_report(r)
     r = replace(r, spearman_ci_low=float("nan"))
     assert "Spearman score vs move: 0.142  (90% CI n/a; random " in format_report(r)
 
