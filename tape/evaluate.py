@@ -457,10 +457,10 @@ class Report:
     # The live forward period: filings scored before their event day's close (see is_forward), the ones Jev can't
     # have seen the outcome of in training. forward_n counts them whatever their number; `forward` repeats the
     # headline metrics over just them (n, gap_ratio and gap_ci_low/high, spearman and spearman_ci_low/high,
-    # hit_rate_top10_daily, big_move_base_rate, top10_days, hit_rate_top10_diff_ci_low/high, and the rule comparison:
-    # rule_flagged, rule_lift, jev_lift_same_budget, lift_diff_ci_low/high, random_lift_p, day_shuffled_lift_p) and
-    # is empty below MIN_OUTCOMES forward filings. The gap uses the full sample's cap, so it is on the same scale
-    # as gap_ratio.
+    # hit_rate_top10_daily, big_move_base_rate, top10_days, hit_rate_top10_diff_ci_low/high,
+    # day_shuffled_hit_rate_p, and the rule comparison: rule_flagged, rule_lift, jev_lift_same_budget,
+    # lift_diff_ci_low/high, random_lift_p, day_shuffled_lift_p) and is empty below MIN_OUTCOMES forward filings.
+    # The gap uses the full sample's cap, so it is on the same scale as gap_ratio.
     forward_n: int = 0
     forward: dict[str, float] = field(default_factory=dict)
     # One-sided permutation p-values for gap_ratio and spearman against the shuffled baseline (see
@@ -480,6 +480,11 @@ class Report:
     # written before they existed).
     random_lift_p: float = float("nan")
     day_shuffled_lift_p: float = float("nan")
+    # Permutation p-value for hit_rate_top10_daily: how often shuffling materiality among each top-10 day's filings
+    # picks at least as many big movers as Jev's top DAILY_PICKS did (see _top10_shuffled_rates). The interval
+    # above says how precisely the edge over big_move_base_rate is measured; this says how often a scorer with no
+    # within-day information would reach it. NaN when top10_days is 0 (and in reports written before it existed).
+    day_shuffled_hit_rate_p: float = float("nan")
     # How many shuffles each baseline above (and the forward block's) draws, so a reader can tell how finely its
     # p-values resolve: the smallest is 1 / (1 + shuffles). 0 in reports written before it was recorded.
     shuffles: int = 0
@@ -918,7 +923,7 @@ def evaluate(df: pd.DataFrame, shuffles: int = SHUFFLES, seed: int = 7) -> Repor
     order = _ranked(score)
     n = len(df)
 
-    top10 = _top10(df, seed)
+    top10 = _top10(df, seed, shuffles)
 
     rule = _rule_comparison(score, move, df["items"], seed)
     k = int(rule["rule_flagged"])
@@ -980,6 +985,7 @@ def evaluate(df: pd.DataFrame, shuffles: int = SHUFFLES, seed: int = 7) -> Repor
         day_shuffled_spearman_p=_permutation_p(rho, day_rhos),
         random_lift_p=_permutation_p(rule["jev_lift_same_budget"], rand_lifts),
         day_shuffled_lift_p=_permutation_p(rule["jev_lift_same_budget"], day_lifts),
+        day_shuffled_hit_rate_p=top10["day_shuffled_hit_rate_p"],
         shuffles=shuffles,
     )
 
@@ -1003,8 +1009,9 @@ def _rule_comparison(score: pd.Series, move: pd.Series, items: pd.Series, seed: 
     }
 
 
-def _top10(df: pd.DataFrame, seed: int) -> dict[str, float]:
-    """The top-10 daily hit rate, its base rate, how many days it pools and the 90% interval for the difference.
+def _top10(df: pd.DataFrame, seed: int, shuffles: int = SHUFFLES) -> dict[str, float]:
+    """The top-10 daily hit rate, its base rate, how many days it pools, the 90% interval for the difference and
+    the within-day permutation p-value for the hit rate.
 
     Only days with more filings than picks: on a thinner day the "top 10" is every filing, so Jev chose
     nothing and the day would just pull the rate toward the base rate. Picks are pooled across days,
@@ -1013,23 +1020,50 @@ def _top10(df: pd.DataFrame, seed: int) -> dict[str, float]:
     share of them clears BIG_MOVE whatever Jev scored them.
     """
     day_hits, day_picks, day_movers, day_filings = [], [], [], []
+    scores, movers = [], []
     for _, g in df.groupby("event_day"):
         if len(g) <= DAILY_PICKS:
             continue
         top = g.nlargest(DAILY_PICKS, "materiality")
+        big = (g["abs_ar"] > BIG_MOVE).to_numpy()
         day_hits.append(int((top["abs_ar"] > BIG_MOVE).sum()))
         day_picks.append(len(top))
-        day_movers.append(int((g["abs_ar"] > BIG_MOVE).sum()))
+        day_movers.append(int(big.sum()))
         day_filings.append(len(g))
-    hits, picks, movers, filings = sum(day_hits), sum(day_picks), sum(day_movers), sum(day_filings)
+        scores.append(g["materiality"].to_numpy(dtype=float))
+        movers.append(big)
+    hits, picks, n_movers, filings = sum(day_hits), sum(day_picks), sum(day_movers), sum(day_filings)
     low, high = bootstrap_top10_diff_ci(day_hits, day_picks, day_movers, day_filings, seed=seed)
+    rate = hits / picks if picks else float("nan")
     return {
-        "hit_rate_top10_daily": hits / picks if picks else float("nan"),
-        "big_move_base_rate": movers / filings if filings else float("nan"),
+        "hit_rate_top10_daily": rate,
+        "big_move_base_rate": n_movers / filings if filings else float("nan"),
         "top10_days": len(day_picks),
         "hit_rate_top10_diff_ci_low": low,
         "hit_rate_top10_diff_ci_high": high,
+        "day_shuffled_hit_rate_p": _permutation_p(rate, _top10_shuffled_rates(scores, movers, shuffles, seed)),
     }
+
+
+def _top10_shuffled_rates(scores: list[np.ndarray], movers: list[np.ndarray], shuffles: int,
+                          seed: int) -> list[float]:
+    """The pooled top-DAILY_PICKS hit rate for `shuffles` within-day permutations of the scores.
+
+    `scores[d]` and `movers[d]` are day d's materiality and big-mover flags in row order. Each shuffle moves the
+    scores among that day's filings and picks its top DAILY_PICKS with nlargest's tie rule (the earlier row wins),
+    so the days, their filings and their movers stay fixed and only the picks change: the null the hit rate is
+    tested against. One permutation matrix per day rather than one pandas sort per shuffle and day. Empty when
+    there are no days.
+    """
+    if not scores:
+        return []
+    rng = np.random.default_rng(seed)
+    hits = np.zeros(shuffles, dtype=np.int64)
+    for values, big in zip(scores, movers, strict=True):
+        perm = np.argsort(rng.random((shuffles, len(values))), axis=1)
+        picked = np.argsort(-values[perm], axis=1, kind="stable")[:, :DAILY_PICKS]
+        hits += big[picked].sum(axis=1)
+    return (hits / (DAILY_PICKS * len(scores))).tolist()
 
 
 def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int, shuffles: int = SHUFFLES) -> dict[str, float]:
@@ -1073,7 +1107,7 @@ def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int, shuffles: int 
         **rule,
         "random_lift_p": _permutation_p(rule["jev_lift_same_budget"], rand_lifts),
         "day_shuffled_lift_p": _permutation_p(rule["jev_lift_same_budget"], day_lifts),
-        **_top10(fwd, seed),
+        **_top10(fwd, seed, shuffles),
     }
 
 
@@ -1313,8 +1347,10 @@ def _forward_lines(r: Report) -> list[str]:
         f"{DAILY_PICKS} filings)",
     ]
     if f.get("top10_days"):
+        p = _number_or_nan(f.get("day_shuffled_hit_rate_p"))  # absent in older reports
         lines[-1] += ("; minus all: " + _diff_ci_text(f.get("hit_rate_top10_diff_ci_low"),
-                                                      f.get("hit_rate_top10_diff_ci_high"), "+.0%"))
+                                                      f.get("hit_rate_top10_diff_ci_high"), "+.0%")
+                      + _p_text(p, "within-day p") + _shuffles_text(r, p))
     if "rule_flagged" in f:  # absent in reports written before the forward rule comparison
         k = f["rule_flagged"]
         lines.append(f"  Item-code rule flags {k}: lift {fmt_metric(f.get('rule_lift'), '.2f', 'x')}; "
@@ -1408,10 +1444,12 @@ def _vs_all_text(rate: float) -> str:
 
 
 def _top10_diff_text(r: Report) -> str:
-    """"; minus all, 90% CI ..." after the top-10 line, or nothing when there are no qualifying days."""
+    """"; minus all, 90% CI ..., within-day p=..." after the top-10 line, or nothing when there are no qualifying
+    days."""
     if r.top10_days == 0:
         return ""
-    return f"; minus all: {_diff_ci_text(r.hit_rate_top10_diff_ci_low, r.hit_rate_top10_diff_ci_high, '+.0%')}"
+    return (f"; minus all: {_diff_ci_text(r.hit_rate_top10_diff_ci_low, r.hit_rate_top10_diff_ci_high, '+.0%')}"
+            f"{_p_text(r.day_shuffled_hit_rate_p, 'within-day p')}{_shuffles_text(r, r.day_shuffled_hit_rate_p)}")
 
 
 def _base_text(rate: float | None, over: str) -> str:

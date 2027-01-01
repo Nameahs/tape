@@ -25,7 +25,8 @@ FORWARD_METRICS = ("gap_ratio", "gap_ci_low", "gap_ci_high", "spearman", "spearm
                    "hit_rate_top10_daily", "big_move_base_rate", "top10_days", "hit_rate_top10_diff_ci_low",
                    "hit_rate_top10_diff_ci_high", "random_gap_p", "random_spearman_p", "day_shuffled_gap_p",
                    "day_shuffled_spearman_p", "ci_days", "rule_flagged", "rule_lift", "jev_lift_same_budget",
-                   "lift_diff_ci_low", "lift_diff_ci_high", "random_lift_p", "day_shuffled_lift_p")
+                   "lift_diff_ci_low", "lift_diff_ci_high", "random_lift_p", "day_shuffled_lift_p",
+                   "day_shuffled_hit_rate_p")
 # The 24 hours' filings, both seeking on idx_filings_accepted_jd (keep the exact julianday(f.accepted_at)
 # expression); tests check the plans. The recent table sorts only that window's rows.
 RECENT_SQL = """
@@ -382,13 +383,15 @@ def _confidence_problem(by_confidence: object) -> str | None:
     return None
 
 
-def _headline_tiles(m: dict, random: tuple[str, str] | None = None) -> list[str]:
+def _headline_tiles(m: dict, random: tuple[str, str] | None = None, report: dict | None = None) -> list[str]:
     """Gap, rank correlation and top-10 hit rate tiles for the full report or its forward block, which share
     keys. `random` is the shuffled-baseline note for the gap and the correlation tiles, when there is one.
+    `report` is the full report, for its shuffle count; `m` itself when omitted.
 
     Undefined metrics are null in the report (NaN in reports written before that) and show as n/a.
     """
     gap_note, rho_note = random or ("", "")
+    report = m if report is None else report
     # The forward block's intervals resample whole event days; absent in the full report and older forward blocks.
     days = m.get("ci_days")
     over = f" over {days:,.0f} days" if _is_number(days) else ""
@@ -401,7 +404,7 @@ def _headline_tiles(m: dict, random: tuple[str, str] | None = None) -> list[str]
     return [
         _tile("Top 10% / bottom 50%", fmt_metric(m.get("gap_ratio"), ".2f", "x"), gap_note),
         _tile("Rank correlation", fmt_metric(m.get("spearman"), ".2f"), rho_note),
-        _tile("Top-10 daily picks > 3%", fmt_metric(m.get("hit_rate_top10_daily"), ".0%"), _top10_note(m)),
+        _tile("Top-10 daily picks > 3%", fmt_metric(m.get("hit_rate_top10_daily"), ".0%"), _top10_note(m, report)),
     ]
 
 
@@ -449,8 +452,8 @@ def _forward_section(report: dict) -> str:
     # The rule comparison is absent in reports written before it was computed over the forward rows.
     rule = _rule_paragraph(report, forward) if _is_number(forward.get("rule_flagged")) else ""
     return (f"{head}{count}, so the move each is judged on was still to come when Jev scored it. "
-            f'The cleaner test of the numbers above.</p><div class="tiles">{"".join(_headline_tiles(forward, p_notes))}'
-            f"</div>{rule}")
+            f'The cleaner test of the numbers above.</p><div class="tiles">'
+            f'{"".join(_headline_tiles(forward, p_notes, report))}</div>{rule}')
 
 
 def _rule_paragraph(report: dict, m: dict) -> str:
@@ -476,16 +479,19 @@ def _lift_diff_note(report: dict) -> str:
     return text + (" (no clear edge either way)." if low <= 0 <= high else ".")
 
 
-def _top10_note(report: dict) -> str:
-    """What the top-10 hit rate is up against: the share of every filing on the same days that moved over 3%
-    (n/a in reports written before it was recorded), how many days it pools, and the 90% interval for the hit rate
-    minus that share when there are any (n/a in reports written before the interval)."""
-    note = f"{fmt_metric(report.get('big_move_base_rate'), '.0%')} of all filings those days"
-    days = report.get("top10_days")  # absent in the oldest reports
+def _top10_note(m: dict, report: dict) -> str:
+    """What the top-10 hit rate of `m` (the full report or its forward block) is up against: the share of every
+    filing on the same days that moved over 3% (n/a in reports written before it was recorded), how many days it
+    pools, and, when there are any, the 90% interval for the hit rate minus that share (n/a in reports written
+    before the interval) and how often a within-day shuffle of the scores picks as many movers (left out when
+    undefined or absent). `report` is the full report, for its shuffle count."""
+    note = f"{fmt_metric(m.get('big_move_base_rate'), '.0%')} of all filings those days"
+    days = m.get("top10_days")  # absent in the oldest reports
     if _is_number(days):
         note += f", {days:,} day{'' if days == 1 else 's'}"
         if isinstance(days, (int, float)) and days > 0:
-            note += f"; minus all, 90% CI {_top10_diff_ci(report)}"
+            p = m.get("day_shuffled_hit_rate_p")
+            note += f"; minus all, 90% CI {_top10_diff_ci(m)}{_p_note(p, 'within-day p')}{_shuffles_note(report, p)}"
     return note
 
 
@@ -657,7 +663,8 @@ def _report_problem(report: dict) -> str | None:
                 "spearman_ci_low", "spearman_ci_high", "rule_lift", "jev_lift_same_budget",
                 "lift_diff_ci_low", "lift_diff_ci_high", "random_lift_p", "day_shuffled_lift_p", "hit_rate_top10_daily",
                 "big_move_base_rate", "top10_days",
-                "hit_rate_top10_diff_ci_low", "hit_rate_top10_diff_ci_high", "event_spearman_k", "event_ci_level",
+                "hit_rate_top10_diff_ci_low", "hit_rate_top10_diff_ci_high", "day_shuffled_hit_rate_p",
+                "event_spearman_k", "event_ci_level",
                 "direction_ci_k", "direction_ci_level", "shuffles"):
         if not (report.get(key) is None or _is_number(report[key])):
             return f"{key!r} not a number"
