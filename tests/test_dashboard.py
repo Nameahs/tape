@@ -7,7 +7,11 @@ import pytest
 from tape import db
 from tape.dashboard import (
     BRIEFED_NOW_SQL,
+    CONFIDENCE_DIFF,
+    CONFIDENCE_METRICS,
     DAILY_SQL,
+    DIRECTION_METRICS,
+    EVENT_METRICS,
     FORWARD_METRICS,
     RECENT_SQL,
     REPORT_METRICS,
@@ -22,7 +26,7 @@ from tape.dashboard import (
 )
 from tape.evaluate import Report, evaluate
 from tests.conftest import make_filing, make_score
-from tests.test_evaluate import _frame
+from tests.test_evaluate import _confident, _frame
 
 NOW = datetime(2026, 10, 13, 22, 0, tzinfo=UTC)
 REPORT = {
@@ -258,6 +262,7 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01, "material_hit_rate": 0.6}}}, "direction 'bad'"),
     ({**REPORT, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01, "material_n": 7,
                                          "material_hit_rate": "60%"}}}, "direction 'bad'"),
+    ({**REPORT, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01, "material_n": "7"}}}, "direction 'bad'"),
     ({**REPORT, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01, "base_rate": "47%"}}}, "direction 'bad'"),
     ({**REPORT, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01, "material_base_rate": [0.5]}}}, "direction 'bad'"),
     ({**REPORT, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01, "hit_diff_ci_low": "5%"}}}, "direction 'bad'"),
@@ -1027,3 +1032,20 @@ def test_every_forward_metric_the_evaluator_writes_is_validated():
     assert forward  # enough forward rows for the block, so the test sees every key it writes
     missing = set(forward) - {"n"} - set(FORWARD_METRICS)
     assert not missing, f"add to FORWARD_METRICS: {missing}"
+
+
+def test_every_nested_metric_the_evaluator_writes_is_validated():
+    df = _confident()
+    df["event"] = ["mna", "other"] * (len(df) // 2)
+    r = evaluate(df, shuffles=50)
+    assert r.by_event and r.by_direction and r.by_confidence  # every nested block the page reads is present
+    for ev, v in r.by_event.items():
+        assert not set(v) - {"n", "mean_abs_ar"} - set(EVENT_METRICS), f"add to EVENT_METRICS ({ev})"
+    for label, v in r.by_direction.items():
+        assert not set(v) - {"n", "mean_ar"} - set(DIRECTION_METRICS), f"add to DIRECTION_METRICS ({label})"
+    for answer, split in r.by_confidence.items():
+        assert answer in CONFIDENCE_METRICS, f"add {answer!r} to CONFIDENCE_METRICS"
+        diff = CONFIDENCE_DIFF[answer][0]
+        assert set(split) <= {"median", "low", "high", f"{diff}_low", f"{diff}_high"}
+        for half in ("low", "high"):
+            assert set(split[half]) - {"n"} <= set(CONFIDENCE_METRICS[answer]), f"add to CONFIDENCE_METRICS[{answer!r}]"
