@@ -2015,6 +2015,45 @@ def test_row_ranks_leave_nan_padding_out_of_the_ranks():
     assert np.array_equal(np.isnan(got), np.isnan(x))
 
 
+def _pandas_row_ranks(x: np.ndarray) -> np.ndarray:
+    return pd.DataFrame(x).rank(axis=1).to_numpy(copy=True)
+
+
+def _year_of_tied_scores() -> tuple[pd.Series, pd.Series, pd.Series]:
+    df = _frame(signal=1.0, n=15000)
+    df["event_day"] = [f"d{i % 250:03d}" for i in range(len(df))]
+    return df["materiality"], df["abs_ar"], df["event_day"]
+
+
+def test_spearman_intervals_are_unchanged_by_the_numpy_ranks(monkeypatch):
+    df = _frame(signal=1.0, n=600)
+    df["event_day"] = [f"d{i % 40:03d}" for i in range(len(df))]
+    score, move, days = df["materiality"], df["abs_ar"], df["event_day"]
+    halves = ((score[:300], move[:300]), (score[300:], move[300:]))
+
+    def intervals():
+        return (bootstrap_spearman_ci(score, move), bootstrap_spearman_ci_by_day(score, move, days),
+                bootstrap_spearman_diff_ci(*halves))
+
+    got = intervals()
+    monkeypatch.setattr("tape.evaluate._row_ranks", _pandas_row_ranks)
+    assert got == intervals()
+
+
+def test_numpy_ranks_make_the_spearman_intervals_faster_on_a_year(monkeypatch):
+    score, move, days = _year_of_tied_scores()
+
+    def seconds():
+        start = time_module.perf_counter()
+        bootstrap_spearman_ci(score, move, resamples=300)
+        bootstrap_spearman_ci_by_day(score, move, days, resamples=300)
+        return time_module.perf_counter() - start
+
+    fast = seconds()
+    monkeypatch.setattr("tape.evaluate._row_ranks", _pandas_row_ranks)
+    assert fast < 0.6 * seconds()
+
+
 def test_row_ranks_of_an_empty_draw():
     assert _row_ranks(np.empty((0, 5))).shape == (0, 5)
     assert _row_ranks(np.empty((3, 0))).shape == (3, 0)
