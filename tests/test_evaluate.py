@@ -34,6 +34,7 @@ from tape.evaluate import (
     _per_day_resample,
     _percentile_ci,
     _permutation_p,
+    _row_ranks,
     _row_spearman,
     _rule_comparison,
     _shuffled,
@@ -1993,6 +1994,30 @@ def test_row_spearman_matches_spearman_with_ties_and_constant_rows():
     want = [spearman(pd.Series(a), pd.Series(b)) for a, b in zip(x, y, strict=True)]
     assert np.isnan(got[0]) and np.isnan(want[0])
     np.testing.assert_allclose(got[1:], want[1:])
+
+
+def test_row_ranks_match_pandas_row_ranks_with_ties():
+    rng = np.random.default_rng(11)
+    x = rng.integers(1, 6, size=(40, 30)).astype(float)  # scores 1-5, so most values are tied
+    x[0] = 2.0  # one value across the row: every entry shares the middle rank
+    x[1, :5] = [-0.0, 0.0, 0.0, 1.0, -0.0]  # signed zeros compare equal, as pandas ranks them
+    np.testing.assert_array_equal(_row_ranks(x), pd.DataFrame(x).rank(axis=1).to_numpy())
+
+
+def test_row_ranks_leave_nan_padding_out_of_the_ranks():
+    rng = np.random.default_rng(12)
+    x = rng.normal(size=(25, 20)).round(1)  # rounded, so continuous values tie too
+    for row, length in enumerate(rng.integers(1, 21, size=25)):
+        x[row, length:] = np.nan
+    x[3, [0, 4, 9]] = np.nan  # a gap inside a row, not only padding at its end
+    got = _row_ranks(x)
+    np.testing.assert_array_equal(got, pd.DataFrame(x).rank(axis=1).to_numpy())
+    assert np.array_equal(np.isnan(got), np.isnan(x))
+
+
+def test_row_ranks_of_an_empty_draw():
+    assert _row_ranks(np.empty((0, 5))).shape == (0, 5)
+    assert _row_ranks(np.empty((3, 0))).shape == (3, 0)
 
 
 def test_bootstrap_spearman_diff_ci_on_identical_halves_spans_0():

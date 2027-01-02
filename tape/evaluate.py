@@ -570,6 +570,31 @@ def _percentile_ci(values: np.ndarray, level: float) -> tuple[float, float]:
     return float(low), float(high)
 
 
+def _row_ranks(x: np.ndarray) -> np.ndarray:
+    """Average ranks (1-based) within each row of a 2-D array, NaN entries left NaN: `DataFrame(x).rank(axis=1)`
+    without pandas.
+
+    Each row is sorted once; a run of equal values shares the mean of the positions it covers, so tied scores get
+    average ranks as in `spearman`. NaNs sort last and never equal each other, so they don't shift the real
+    entries' ranks. The pandas row rank took most of a Spearman bootstrap's time on a year of filings.
+    """
+    x = np.asarray(x, dtype=float)
+    if x.size == 0:
+        return x.copy()
+    rows, n = x.shape
+    order = np.argsort(x, axis=1, kind="stable")
+    ordered = np.take_along_axis(x, order, axis=1)
+    starts = np.ones((rows, n), dtype=bool)
+    starts[:, 1:] = ordered[:, 1:] != ordered[:, :-1]
+    group = np.cumsum(starts.ravel()) - 1
+    positions = np.tile(np.arange(1, n + 1, dtype=float), rows)
+    mean_position = np.bincount(group, weights=positions) / np.bincount(group)
+    ranks = np.empty_like(x)
+    np.put_along_axis(ranks, order, mean_position[group].reshape(rows, n), axis=1)
+    ranks[np.isnan(x)] = np.nan
+    return ranks
+
+
 def _row_spearman(x: np.ndarray, y: np.ndarray) -> np.ndarray:
     """Spearman of each row of `x` against the same row of `y` (ties get average ranks, as in `spearman`); NaN for
     a row where either side is constant."""
