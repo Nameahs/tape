@@ -1042,16 +1042,21 @@ def evaluate(df: pd.DataFrame, shuffles: int = SHUFFLES, seed: int = 7) -> Repor
     )
 
 
-def _rule_comparison(score: pd.Series, move: pd.Series, items: pd.Series, seed: int) -> dict[str, float]:
+def _rule_comparison(score: pd.Series, move: pd.Series, items: pd.Series, seed: int,
+                     days: pd.Series | None = None) -> dict[str, float]:
     """Jev against the item-code rule at the same alert volume: the rule's flag count k, its lift, the lift of
     Jev's top k by score, and the 90% bootstrap interval for Jev's lift minus the rule's. Both lifts are NaN (not
-    zero) when the rule flags none or all of the rows.
+    zero) when the rule flags none or all of the rows. Given `days`, the interval resamples whole event days
+    (`bootstrap_lift_diff_ci_by_day`); otherwise single filings.
     """
     flag = rule_flag(items)
     k = int(flag.sum())
     jev_flag = pd.Series(False, index=score.index)
     jev_flag.loc[_ranked(score)[:k]] = True
-    low, high = bootstrap_lift_diff_ci(score, move, flag, seed=seed)
+    if days is None:
+        low, high = bootstrap_lift_diff_ci(score, move, flag, seed=seed)
+    else:
+        low, high = bootstrap_lift_diff_ci_by_day(score, move, flag, days, seed=seed)
     return {
         "rule_flagged": k,
         "rule_lift": _lift(flag, move),
@@ -1127,11 +1132,11 @@ def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int, shuffles: int 
     within-day ones shuffle only among forward filings on the same event day: the forward period covers few days,
     so a handful of heavy market days can carry most of its large moves, and scoring those days higher isn't the
     within-day ranking the digest uses. NaN when no forward day has two or more filings.
-    The gap and Spearman intervals resample whole forward event days (`ci_days` of them, each filing without a day
-    counting one), since the forward period's few days each move many filings together; n/a below MIN_CI_DAYS.
-    The rule comparison (rule_flagged, rule_lift, jev_lift_same_budget, lift_diff_ci_low/high) is recomputed over
-    the forward rows alone, k being the rule's forward flags: if Jev's full-sample edge over the rule came from
-    outcomes it saw in training, this is where it would disappear.
+    The gap, Spearman and Jev-minus-rule intervals resample whole forward event days (`ci_days` of them, each
+    filing without a day counting one), since the forward period's few days each move many filings together; n/a
+    below MIN_CI_DAYS. The rule comparison (rule_flagged, rule_lift, jev_lift_same_budget, lift_diff_ci_low/high) is
+    recomputed over the forward rows alone, k being the rule's forward flags: if Jev's full-sample edge over the
+    rule came from outcomes it saw in training, this is where it would disappear.
     """
     if len(fwd) < MIN_OUTCOMES:
         return {}
@@ -1139,7 +1144,7 @@ def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int, shuffles: int 
     gap_low, gap_high = bootstrap_gap_ci_by_day(score, capped, days, seed=seed)
     rho_low, rho_high = bootstrap_spearman_ci_by_day(score, raw, days, seed=seed)
     gap, rho = _gap(score, capped), spearman(score, raw)
-    rule = _rule_comparison(score, capped, fwd["items"], seed)
+    rule = _rule_comparison(score, capped, fwd["items"], seed, days)
     k = int(rule["rule_flagged"])
     rand_gaps, rand_rhos, rand_lifts = _shuffled(score, capped, raw, shuffles, seed, k)
     day_gaps, day_rhos, day_lifts = _day_shuffled(score, capped, raw, fwd["event_day"], shuffles, seed, k)

@@ -2285,8 +2285,9 @@ def test_forward_intervals_are_na_on_too_few_forward_days():
     r = evaluate(df)
     assert r.forward["ci_days"] == MIN_CI_DAYS - 1 and math.isfinite(r.forward["gap_ratio"])
     assert math.isnan(r.forward["gap_ci_low"]) and math.isnan(r.forward["spearman_ci_high"])
+    assert math.isfinite(r.forward["jev_lift_same_budget"]) and math.isnan(r.forward["lift_diff_ci_low"])
     forward = format_report(r).split("Live forward period")[1]
-    assert forward.count("90% CI n/a") == 2 and "nan" not in forward
+    assert forward.count("90% CI n/a") == 3 and "nan" not in forward
 
 
 def test_forward_block_has_a_top10_rate_on_busy_forward_days():
@@ -2522,6 +2523,24 @@ def test_forward_block_compares_jev_to_the_rule_over_forward_filings():
     k = f["rule_flagged"]
     assert f"  Item-code rule flags {k}: lift " in forward and f"; Jev top {k}: lift " in forward
     assert "Jev minus rule: 90% CI" in forward
+
+
+def test_forward_lift_diff_interval_resamples_whole_forward_days():
+    df = _day_shock_frame()
+    df["forward"] = df["event_day"].isin(sorted(df["event_day"].unique())[:15])  # 16 filings on each of 15 days
+    f = evaluate(df, shuffles=50).forward
+    ordered = df.sort_values("accession_no", kind="stable")
+    fwd = ordered[ordered["forward"]]
+    move = winsorize(ordered["abs_ar"])[0].loc[fwd.index]
+    flag = rule_flag(fwd["items"])
+    day_ci = bootstrap_lift_diff_ci_by_day(fwd["materiality"], move, flag, fwd["event_day"])
+    assert (f["lift_diff_ci_low"], f["lift_diff_ci_high"]) == pytest.approx(day_ci)
+    iid_lo, iid_hi = bootstrap_lift_diff_ci(fwd["materiality"], move, flag)
+    assert f["lift_diff_ci_high"] - f["lift_diff_ci_low"] > iid_hi - iid_lo
+    # The full-sample interval still resamples single filings.
+    r = evaluate(df, shuffles=50)
+    assert (r.lift_diff_ci_low, r.lift_diff_ci_high) == pytest.approx(
+        bootstrap_lift_diff_ci(ordered["materiality"], winsorize(ordered["abs_ar"])[0], rule_flag(ordered["items"])))
 
 
 def test_forward_rule_comparison_ignores_backfill_rows_and_their_order():
