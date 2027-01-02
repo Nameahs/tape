@@ -301,6 +301,13 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "forward_n": 40, "forward": {"n": 40, "rule_flagged": "3"}}, "forward 'rule_flagged' not a number"),
     ({**REPORT, "forward_n": 40, "forward": {"n": 40, "day_shuffled_hit_rate_p": True}},
      "forward 'day_shuffled_hit_rate_p' not a number"),
+    ({**REPORT, "forward_n": 40, "forward": {"n": 40, "direction_ci_k": "2"}}, "forward 'direction_ci_k' not a number"),
+    ({**REPORT, "forward_n": 40, "forward": {"n": 40, "by_direction": [1]}}, "forward 'by_direction' not an object"),
+    ({**REPORT, "forward_n": 40, "forward": {"n": 40, "by_direction": {"good": {"n": 9}}}},
+     "forward direction 'good'"),
+    ({**REPORT, "forward_n": 40, "forward": {"n": 40, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01,
+                                                                               "hit_rate": "60%"}}}},
+     "forward direction 'bad'"),
     ({**REPORT, "by_confidence": {"direction": {"median": 0.5, "low": {"n": 30, "hit_rate": "50%"},
                                                 "high": {"n": 30}}}}, "'low' half"),
 ])
@@ -1041,8 +1048,11 @@ def test_every_forward_metric_the_evaluator_writes_is_validated():
     df["forward"] = [i % 4 != 0 for i in range(len(df))]
     forward = evaluate(df, shuffles=50).forward
     assert forward  # enough forward rows for the block, so the test sees every key it writes
-    missing = set(forward) - {"n"} - set(FORWARD_METRICS)
+    missing = set(forward) - {"n", "by_direction"} - set(FORWARD_METRICS)
     assert not missing, f"add to FORWARD_METRICS: {missing}"
+    # The nested direction table is checked entry by entry, against the same list as the full-sample one.
+    for label, v in forward["by_direction"].items():
+        assert not set(v) - {"n", "mean_ar"} - set(DIRECTION_METRICS), f"add to DIRECTION_METRICS ({label})"
 
 
 def test_every_nested_metric_the_evaluator_writes_is_validated():

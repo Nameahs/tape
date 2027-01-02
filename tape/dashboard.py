@@ -46,7 +46,7 @@ FORWARD_METRICS = ("gap_ratio", "gap_ci_low", "gap_ci_high", "spearman", "spearm
                    "hit_rate_top10_diff_ci_high", "random_gap_p", "random_spearman_p", "day_shuffled_gap_p",
                    "day_shuffled_spearman_p", "ci_days", "rule_flagged", "rule_lift", "jev_lift_same_budget",
                    "lift_diff_ci_low", "lift_diff_ci_high", "random_lift_p", "day_shuffled_lift_p",
-                   "day_shuffled_hit_rate_p")
+                   "day_shuffled_hit_rate_p", "direction_ci_k", "direction_ci_level")
 # The 24 hours' filings, both seeking on idx_filings_accepted_jd (keep the exact julianday(f.accepted_at)
 # expression); tests check the plans. The recent table sorts only that window's rows.
 RECENT_SQL = """
@@ -702,16 +702,9 @@ def _report_problem(report: dict) -> str | None:
                     and math.isfinite(v["mean_abs_ar"])
                     and all(v.get(key) is None or _is_number(v[key]) for key in EVENT_METRICS)):
                 return f"event {k!r} needs numeric 'n' and 'mean_abs_ar'"
-    by_direction = report.get("by_direction")  # optional: older reports don't have it
-    if by_direction is not None:
-        if not isinstance(by_direction, dict):
-            return "'by_direction' not an object"
-        for k, v in by_direction.items():
-            if not (isinstance(v, dict) and _is_number(v.get("n")) and _is_number(v.get("mean_ar"))
-                    and math.isfinite(v["mean_ar"])
-                    and all(v.get(key) is None or _is_number(v[key]) for key in DIRECTION_METRICS)
-                    and (v.get("material_hit_rate") is None or _is_number(v.get("material_n")))):
-                return f"direction {k!r} needs numeric 'n' and 'mean_ar'"
+    problem = _direction_problem(report.get("by_direction"))  # optional: older reports don't have it
+    if problem:
+        return problem
     if not (report.get("forward_n") is None or _is_number(report["forward_n"])):  # absent in older reports
         return "'forward_n' not a number"
     forward = report.get("forward")
@@ -721,7 +714,26 @@ def _report_problem(report: dict) -> str | None:
         for key in FORWARD_METRICS:
             if not (forward.get(key) is None or _is_number(forward[key])):
                 return f"forward {key!r} not a number"
+        problem = _direction_problem(forward.get("by_direction"), "forward ")  # absent in older reports
+        if problem:
+            return problem
     by_confidence = report.get("by_confidence")  # optional: older reports don't have it
     if by_confidence is not None:
         return _confidence_problem(by_confidence)
+    return None
+
+
+def _direction_problem(by_direction: object, where: str = "") -> str | None:
+    """What the direction table would trip over in `by_direction` (the report's, or its forward block's when `where`
+    is "forward "), if anything. None is fine: reports written before it existed have none."""
+    if by_direction is None:
+        return None
+    if not isinstance(by_direction, dict):
+        return f"{where}'by_direction' not an object"
+    for k, v in by_direction.items():
+        if not (isinstance(v, dict) and _is_number(v.get("n")) and _is_number(v.get("mean_ar"))
+                and math.isfinite(v["mean_ar"])
+                and all(v.get(key) is None or _is_number(v[key]) for key in DIRECTION_METRICS)
+                and (v.get("material_hit_rate") is None or _is_number(v.get("material_n")))):
+            return f"{where}direction {k!r} needs numeric 'n' and 'mean_ar'"
     return None
