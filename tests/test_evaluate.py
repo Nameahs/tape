@@ -27,18 +27,22 @@ from tape.evaluate import (
     _day_clusters,
     _day_shuffled,
     _gap,
+    _padded,
     _padded_gaps,
+    _padded_lift_diffs,
     _padded_spearman,
     _per_day_resample,
     _percentile_ci,
     _permutation_p,
     _row_spearman,
+    _rule_comparison,
     _shuffled,
     _top10_shuffled_rates,
     bootstrap_gap_ci,
     bootstrap_gap_ci_by_day,
     bootstrap_hit_diff_ci,
     bootstrap_lift_diff_ci,
+    bootstrap_lift_diff_ci_by_day,
     bootstrap_rate_diff_ci,
     bootstrap_spearman_ci,
     bootstrap_spearman_ci_by_day,
@@ -1156,6 +1160,63 @@ def test_bootstrap_lift_diff_ci_is_nan_when_the_rule_rarely_flags():
     assert r.rule_flagged == 2
     assert _strict_loads(r.to_json())["lift_diff_ci_low"] is None
     assert "Jev minus rule: 90% CI n/a" in format_report(r)
+
+
+def test_padded_lift_diffs_match_scoring_each_day_clustered_draw_on_its_own():
+    df = _day_volatility_frame(days=12, per_day=4)
+    df.loc[df.index[:6], "materiality"] = 3.0  # ties, broken by row order as in _rule_comparison
+    s, m, f = df["materiality"].to_numpy(), df["abs_ar"].to_numpy(), rule_flag(df["items"]).to_numpy()
+    seen = []
+
+    def stat(idx, lengths):
+        seen.extend(row[:length] for row, length in zip(idx, lengths, strict=True))
+        return _padded_lift_diffs(_padded(s, idx), _padded(m, idx), (idx >= 0) & f[idx], lengths)
+
+    got = _per_day_resample(np.random.default_rng(3), _day_clusters(df["event_day"]), 30, stat)
+    for diff, row in zip(got, seen, strict=True):
+        rule = pd.Series(f[row])
+        want = _rule_comparison(pd.Series(s[row]), pd.Series(m[row]), pd.Series(df["items"].to_numpy()[row]), 0)
+        assert diff == pytest.approx(want["jev_lift_same_budget"] - want["rule_lift"], nan_ok=True)
+        assert rule.sum() == want["rule_flagged"]
+
+
+def test_day_clustered_lift_diff_interval_is_wider_when_moves_share_a_day_shock():
+    df = _day_shock_frame()
+    flag = rule_flag(df["items"])
+    lo, hi = bootstrap_lift_diff_ci(df["materiality"], df["abs_ar"], flag)
+    day_lo, day_hi = bootstrap_lift_diff_ci_by_day(df["materiality"], df["abs_ar"], flag, df["event_day"])
+    assert day_hi - day_lo > 1.3 * (hi - lo)
+
+
+def test_day_clustered_lift_diff_interval_matches_the_iid_one_with_one_filing_a_day():
+    df = _frame(signal=1.0, n=400)
+    df["event_day"] = [f"d{i:04d}" for i in range(len(df))]
+    flag = rule_flag(df["items"])
+    lo, hi = bootstrap_lift_diff_ci(df["materiality"], df["abs_ar"], flag)
+    day_lo, day_hi = bootstrap_lift_diff_ci_by_day(df["materiality"], df["abs_ar"], flag, df["event_day"])
+    assert day_hi - day_lo == pytest.approx(hi - lo, rel=0.2)
+    assert day_lo == pytest.approx(lo, abs=0.25 * (hi - lo)) and day_hi == pytest.approx(hi, abs=0.25 * (hi - lo))
+
+
+def test_day_clustered_lift_diff_interval_ignores_row_order_and_repeats_for_a_seed():
+    df = _day_shock_frame()
+    shuffled = df.sample(frac=1, random_state=4)
+    args = (df["materiality"], df["abs_ar"], rule_flag(df["items"]), df["event_day"])
+    first = bootstrap_lift_diff_ci_by_day(*args)
+    assert first == bootstrap_lift_diff_ci_by_day(*args)
+    assert bootstrap_lift_diff_ci_by_day(shuffled["materiality"], shuffled["abs_ar"], rule_flag(shuffled["items"]),
+                                         shuffled["event_day"]) == pytest.approx(first)
+
+
+def test_day_clustered_lift_diff_interval_is_nan_below_min_ci_days_or_without_a_lift():
+    df = _day_shock_frame(days=MIN_CI_DAYS - 1)
+    flag = rule_flag(df["items"])
+    assert all(np.isnan(bootstrap_lift_diff_ci_by_day(df["materiality"], df["abs_ar"], flag, df["event_day"])))
+    df = _day_shock_frame(days=MIN_CI_DAYS)
+    flag = rule_flag(df["items"])
+    assert all(np.isfinite(bootstrap_lift_diff_ci_by_day(df["materiality"], df["abs_ar"], flag, df["event_day"])))
+    none = pd.Series(False, index=df.index)
+    assert all(np.isnan(bootstrap_lift_diff_ci_by_day(df["materiality"], df["abs_ar"], none, df["event_day"])))
 
 
 def test_bootstrap_hit_diff_ci_is_nan_when_a_label_is_rarely_called():

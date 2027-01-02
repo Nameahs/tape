@@ -747,6 +747,38 @@ def bootstrap_lift_diff_ci(score: pd.Series, move: pd.Series, flag: pd.Series, r
     return _percentile_ci(_per_resample(np.random.default_rng(seed), n, resamples, lift_diffs), level)
 
 
+def _padded_lift_diffs(s: np.ndarray, m: np.ndarray, f: np.ndarray, lengths: np.ndarray) -> np.ndarray:
+    """Jev's top-k lift minus the rule's for each NaN-padded row, k being that row's own flag count.
+
+    `s` and `m` are padded with NaN and `f` with False past `lengths`; padding sorts after every real score and
+    adds nothing to either mean, so each row matches `bootstrap_lift_diff_ci`'s statistic on its real entries.
+    """
+    ms = np.nan_to_num(m)
+    k = f.sum(axis=1)
+    order = np.argsort(np.where(np.isnan(s), np.inf, -s), axis=1, kind="stable")
+    ranked = np.take_along_axis(ms, order, axis=1)
+    top = np.arange(s.shape[1]) < k[:, None]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return _lift_rows(ranked, top, k, lengths) - _lift_rows(ms, f, k, lengths)
+
+
+def bootstrap_lift_diff_ci_by_day(score: pd.Series, move: pd.Series, flag: pd.Series, days: pd.Series,
+                                  resamples: int = 1000, level: float = 0.90, seed: int = 7) -> tuple[float, float]:
+    """Like `bootstrap_lift_diff_ci`, but each resample draws whole event days, as in `bootstrap_gap_ci_by_day`.
+
+    The rule's flags and Jev's top k on one day ride the same market, so a day with a large shock lifts both sides
+    at once. Each draw recounts the rule's flags over the days it drew. NaN below MIN_CI_DAYS clusters.
+    """
+    clusters = _day_clusters(days)
+    if len(clusters) < MIN_CI_DAYS:
+        return float("nan"), float("nan")
+    s, m, f = score.to_numpy(dtype=float), move.to_numpy(dtype=float), flag.to_numpy(dtype=bool)
+    draws = _per_day_resample(
+        np.random.default_rng(seed), clusters, resamples,
+        lambda idx, lengths: _padded_lift_diffs(_padded(s, idx), _padded(m, idx), (idx >= 0) & f[idx], lengths))
+    return _percentile_ci(draws, level)
+
+
 def bootstrap_hit_diff_ci(called: pd.Series, hit: pd.Series, within: pd.Series | None = None,
                           resamples: int = 1000, level: float = 0.90, seed: int = 7) -> tuple[float, float]:
     """Percentile bootstrap interval for a label's hit rate minus its base rate.
@@ -788,8 +820,11 @@ def bootstrap_top10_diff_ci(hits: Sequence[int], picks: Sequence[int], movers: S
     return _percentile_ci(_per_resample(np.random.default_rng(seed), len(h), resamples, diffs), level)
 
 
-def _lift_rows(move: np.ndarray, flag: np.ndarray, k: np.ndarray, n: int) -> np.ndarray:
-    """`_lift` for each row: mean move of the k flagged over mean move of the rest, NaN where undefined."""
+def _lift_rows(move: np.ndarray, flag: np.ndarray, k: np.ndarray, n: int | np.ndarray) -> np.ndarray:
+    """`_lift` for each row: mean move of the k flagged over mean move of the rest, NaN where undefined.
+
+    `n` is the row length, or one length per row for NaN-padded rows.
+    """
     flagged = (move * flag).sum(axis=1) / k
     rest = (move * ~flag).sum(axis=1) / (n - k)
     return np.where((k > 0) & (k < n) & (rest > 0), flagged / rest, np.nan)
