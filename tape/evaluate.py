@@ -747,6 +747,38 @@ def bootstrap_lift_diff_ci(score: pd.Series, move: pd.Series, flag: pd.Series, r
     return _percentile_ci(_per_resample(np.random.default_rng(seed), n, resamples, lift_diffs), level)
 
 
+def _padded_lift_diffs(s: np.ndarray, m: np.ndarray, f: np.ndarray, lengths: np.ndarray) -> np.ndarray:
+    """Jev's top-k lift minus the rule's for each NaN-padded row, k being that row's own flag count.
+
+    `s` and `m` are padded with NaN and `f` with False past `lengths`; padding sorts after every real score and
+    adds nothing to either mean, so each row matches `bootstrap_lift_diff_ci`'s statistic on its real entries.
+    """
+    ms = np.nan_to_num(m)
+    k = f.sum(axis=1)
+    order = np.argsort(np.where(np.isnan(s), np.inf, -s), axis=1, kind="stable")
+    ranked = np.take_along_axis(ms, order, axis=1)
+    top = np.arange(s.shape[1]) < k[:, None]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return _lift_rows(ranked, top, k, lengths) - _lift_rows(ms, f, k, lengths)
+
+
+def bootstrap_lift_diff_ci_by_day(score: pd.Series, move: pd.Series, flag: pd.Series, days: pd.Series,
+                                  resamples: int = 1000, level: float = 0.90, seed: int = 7) -> tuple[float, float]:
+    """Like `bootstrap_lift_diff_ci`, but each resample draws whole event days, as in `bootstrap_gap_ci_by_day`.
+
+    The rule's flags and Jev's top k on one day ride the same market, so a day with a large shock lifts both sides
+    at once. Each draw recounts the rule's flags over the days it drew. NaN below MIN_CI_DAYS clusters.
+    """
+    clusters = _day_clusters(days)
+    if len(clusters) < MIN_CI_DAYS:
+        return float("nan"), float("nan")
+    s, m, f = score.to_numpy(dtype=float), move.to_numpy(dtype=float), flag.to_numpy(dtype=bool)
+    draws = _per_day_resample(
+        np.random.default_rng(seed), clusters, resamples,
+        lambda idx, lengths: _padded_lift_diffs(_padded(s, idx), _padded(m, idx), (idx >= 0) & f[idx], lengths))
+    return _percentile_ci(draws, level)
+
+
 def bootstrap_hit_diff_ci(called: pd.Series, hit: pd.Series, within: pd.Series | None = None,
                           resamples: int = 1000, level: float = 0.90, seed: int = 7) -> tuple[float, float]:
     """Percentile bootstrap interval for a label's hit rate minus its base rate.
@@ -788,8 +820,11 @@ def bootstrap_top10_diff_ci(hits: Sequence[int], picks: Sequence[int], movers: S
     return _percentile_ci(_per_resample(np.random.default_rng(seed), len(h), resamples, diffs), level)
 
 
-def _lift_rows(move: np.ndarray, flag: np.ndarray, k: np.ndarray, n: int) -> np.ndarray:
-    """`_lift` for each row: mean move of the k flagged over mean move of the rest, NaN where undefined."""
+def _lift_rows(move: np.ndarray, flag: np.ndarray, k: np.ndarray, n: int | np.ndarray) -> np.ndarray:
+    """`_lift` for each row: mean move of the k flagged over mean move of the rest, NaN where undefined.
+
+    `n` is the row length, or one length per row for NaN-padded rows.
+    """
     flagged = (move * flag).sum(axis=1) / k
     rest = (move * ~flag).sum(axis=1) / (n - k)
     return np.where((k > 0) & (k < n) & (rest > 0), flagged / rest, np.nan)
@@ -1007,16 +1042,21 @@ def evaluate(df: pd.DataFrame, shuffles: int = SHUFFLES, seed: int = 7) -> Repor
     )
 
 
-def _rule_comparison(score: pd.Series, move: pd.Series, items: pd.Series, seed: int) -> dict[str, float]:
+def _rule_comparison(score: pd.Series, move: pd.Series, items: pd.Series, seed: int,
+                     days: pd.Series | None = None) -> dict[str, float]:
     """Jev against the item-code rule at the same alert volume: the rule's flag count k, its lift, the lift of
     Jev's top k by score, and the 90% bootstrap interval for Jev's lift minus the rule's. Both lifts are NaN (not
-    zero) when the rule flags none or all of the rows.
+    zero) when the rule flags none or all of the rows. Given `days`, the interval resamples whole event days
+    (`bootstrap_lift_diff_ci_by_day`); otherwise single filings.
     """
     flag = rule_flag(items)
     k = int(flag.sum())
     jev_flag = pd.Series(False, index=score.index)
     jev_flag.loc[_ranked(score)[:k]] = True
-    low, high = bootstrap_lift_diff_ci(score, move, flag, seed=seed)
+    if days is None:
+        low, high = bootstrap_lift_diff_ci(score, move, flag, seed=seed)
+    else:
+        low, high = bootstrap_lift_diff_ci_by_day(score, move, flag, days, seed=seed)
     return {
         "rule_flagged": k,
         "rule_lift": _lift(flag, move),
@@ -1092,11 +1132,11 @@ def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int, shuffles: int 
     within-day ones shuffle only among forward filings on the same event day: the forward period covers few days,
     so a handful of heavy market days can carry most of its large moves, and scoring those days higher isn't the
     within-day ranking the digest uses. NaN when no forward day has two or more filings.
-    The gap and Spearman intervals resample whole forward event days (`ci_days` of them, each filing without a day
-    counting one), since the forward period's few days each move many filings together; n/a below MIN_CI_DAYS.
-    The rule comparison (rule_flagged, rule_lift, jev_lift_same_budget, lift_diff_ci_low/high) is recomputed over
-    the forward rows alone, k being the rule's forward flags: if Jev's full-sample edge over the rule came from
-    outcomes it saw in training, this is where it would disappear.
+    The gap, Spearman and Jev-minus-rule intervals resample whole forward event days (`ci_days` of them, each
+    filing without a day counting one), since the forward period's few days each move many filings together; n/a
+    below MIN_CI_DAYS. The rule comparison (rule_flagged, rule_lift, jev_lift_same_budget, lift_diff_ci_low/high) is
+    recomputed over the forward rows alone, k being the rule's forward flags: if Jev's full-sample edge over the
+    rule came from outcomes it saw in training, this is where it would disappear.
     """
     if len(fwd) < MIN_OUTCOMES:
         return {}
@@ -1104,7 +1144,7 @@ def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int, shuffles: int 
     gap_low, gap_high = bootstrap_gap_ci_by_day(score, capped, days, seed=seed)
     rho_low, rho_high = bootstrap_spearman_ci_by_day(score, raw, days, seed=seed)
     gap, rho = _gap(score, capped), spearman(score, raw)
-    rule = _rule_comparison(score, capped, fwd["items"], seed)
+    rule = _rule_comparison(score, capped, fwd["items"], seed, days)
     k = int(rule["rule_flagged"])
     rand_gaps, rand_rhos, rand_lifts = _shuffled(score, capped, raw, shuffles, seed, k)
     day_gaps, day_rhos, day_lifts = _day_shuffled(score, capped, raw, fwd["event_day"], shuffles, seed, k)

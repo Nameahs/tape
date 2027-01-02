@@ -27,18 +27,22 @@ from tape.evaluate import (
     _day_clusters,
     _day_shuffled,
     _gap,
+    _padded,
     _padded_gaps,
+    _padded_lift_diffs,
     _padded_spearman,
     _per_day_resample,
     _percentile_ci,
     _permutation_p,
     _row_spearman,
+    _rule_comparison,
     _shuffled,
     _top10_shuffled_rates,
     bootstrap_gap_ci,
     bootstrap_gap_ci_by_day,
     bootstrap_hit_diff_ci,
     bootstrap_lift_diff_ci,
+    bootstrap_lift_diff_ci_by_day,
     bootstrap_rate_diff_ci,
     bootstrap_spearman_ci,
     bootstrap_spearman_ci_by_day,
@@ -1158,6 +1162,63 @@ def test_bootstrap_lift_diff_ci_is_nan_when_the_rule_rarely_flags():
     assert "Jev minus rule: 90% CI n/a" in format_report(r)
 
 
+def test_padded_lift_diffs_match_scoring_each_day_clustered_draw_on_its_own():
+    df = _day_volatility_frame(days=12, per_day=4)
+    df.loc[df.index[:6], "materiality"] = 3.0  # ties, broken by row order as in _rule_comparison
+    s, m, f = df["materiality"].to_numpy(), df["abs_ar"].to_numpy(), rule_flag(df["items"]).to_numpy()
+    seen = []
+
+    def stat(idx, lengths):
+        seen.extend(row[:length] for row, length in zip(idx, lengths, strict=True))
+        return _padded_lift_diffs(_padded(s, idx), _padded(m, idx), (idx >= 0) & f[idx], lengths)
+
+    got = _per_day_resample(np.random.default_rng(3), _day_clusters(df["event_day"]), 30, stat)
+    for diff, row in zip(got, seen, strict=True):
+        rule = pd.Series(f[row])
+        want = _rule_comparison(pd.Series(s[row]), pd.Series(m[row]), pd.Series(df["items"].to_numpy()[row]), 0)
+        assert diff == pytest.approx(want["jev_lift_same_budget"] - want["rule_lift"], nan_ok=True)
+        assert rule.sum() == want["rule_flagged"]
+
+
+def test_day_clustered_lift_diff_interval_is_wider_when_moves_share_a_day_shock():
+    df = _day_shock_frame()
+    flag = rule_flag(df["items"])
+    lo, hi = bootstrap_lift_diff_ci(df["materiality"], df["abs_ar"], flag)
+    day_lo, day_hi = bootstrap_lift_diff_ci_by_day(df["materiality"], df["abs_ar"], flag, df["event_day"])
+    assert day_hi - day_lo > 1.3 * (hi - lo)
+
+
+def test_day_clustered_lift_diff_interval_matches_the_iid_one_with_one_filing_a_day():
+    df = _frame(signal=1.0, n=400)
+    df["event_day"] = [f"d{i:04d}" for i in range(len(df))]
+    flag = rule_flag(df["items"])
+    lo, hi = bootstrap_lift_diff_ci(df["materiality"], df["abs_ar"], flag)
+    day_lo, day_hi = bootstrap_lift_diff_ci_by_day(df["materiality"], df["abs_ar"], flag, df["event_day"])
+    assert day_hi - day_lo == pytest.approx(hi - lo, rel=0.2)
+    assert day_lo == pytest.approx(lo, abs=0.25 * (hi - lo)) and day_hi == pytest.approx(hi, abs=0.25 * (hi - lo))
+
+
+def test_day_clustered_lift_diff_interval_ignores_row_order_and_repeats_for_a_seed():
+    df = _day_shock_frame()
+    shuffled = df.sample(frac=1, random_state=4)
+    args = (df["materiality"], df["abs_ar"], rule_flag(df["items"]), df["event_day"])
+    first = bootstrap_lift_diff_ci_by_day(*args)
+    assert first == bootstrap_lift_diff_ci_by_day(*args)
+    assert bootstrap_lift_diff_ci_by_day(shuffled["materiality"], shuffled["abs_ar"], rule_flag(shuffled["items"]),
+                                         shuffled["event_day"]) == pytest.approx(first)
+
+
+def test_day_clustered_lift_diff_interval_is_nan_below_min_ci_days_or_without_a_lift():
+    df = _day_shock_frame(days=MIN_CI_DAYS - 1)
+    flag = rule_flag(df["items"])
+    assert all(np.isnan(bootstrap_lift_diff_ci_by_day(df["materiality"], df["abs_ar"], flag, df["event_day"])))
+    df = _day_shock_frame(days=MIN_CI_DAYS)
+    flag = rule_flag(df["items"])
+    assert all(np.isfinite(bootstrap_lift_diff_ci_by_day(df["materiality"], df["abs_ar"], flag, df["event_day"])))
+    none = pd.Series(False, index=df.index)
+    assert all(np.isnan(bootstrap_lift_diff_ci_by_day(df["materiality"], df["abs_ar"], none, df["event_day"])))
+
+
 def test_bootstrap_hit_diff_ci_is_nan_when_a_label_is_rarely_called():
     called = pd.Series([True] + [False] * 199)
     hit = pd.Series(np.arange(200) % 2 == 0)
@@ -2224,8 +2285,9 @@ def test_forward_intervals_are_na_on_too_few_forward_days():
     r = evaluate(df)
     assert r.forward["ci_days"] == MIN_CI_DAYS - 1 and math.isfinite(r.forward["gap_ratio"])
     assert math.isnan(r.forward["gap_ci_low"]) and math.isnan(r.forward["spearman_ci_high"])
+    assert math.isfinite(r.forward["jev_lift_same_budget"]) and math.isnan(r.forward["lift_diff_ci_low"])
     forward = format_report(r).split("Live forward period")[1]
-    assert forward.count("90% CI n/a") == 2 and "nan" not in forward
+    assert forward.count("90% CI n/a") == 3 and "nan" not in forward
 
 
 def test_forward_block_has_a_top10_rate_on_busy_forward_days():
@@ -2461,6 +2523,24 @@ def test_forward_block_compares_jev_to_the_rule_over_forward_filings():
     k = f["rule_flagged"]
     assert f"  Item-code rule flags {k}: lift " in forward and f"; Jev top {k}: lift " in forward
     assert "Jev minus rule: 90% CI" in forward
+
+
+def test_forward_lift_diff_interval_resamples_whole_forward_days():
+    df = _day_shock_frame()
+    df["forward"] = df["event_day"].isin(sorted(df["event_day"].unique())[:15])  # 16 filings on each of 15 days
+    f = evaluate(df, shuffles=50).forward
+    ordered = df.sort_values("accession_no", kind="stable")
+    fwd = ordered[ordered["forward"]]
+    move = winsorize(ordered["abs_ar"])[0].loc[fwd.index]
+    flag = rule_flag(fwd["items"])
+    day_ci = bootstrap_lift_diff_ci_by_day(fwd["materiality"], move, flag, fwd["event_day"])
+    assert (f["lift_diff_ci_low"], f["lift_diff_ci_high"]) == pytest.approx(day_ci)
+    iid_lo, iid_hi = bootstrap_lift_diff_ci(fwd["materiality"], move, flag)
+    assert f["lift_diff_ci_high"] - f["lift_diff_ci_low"] > iid_hi - iid_lo
+    # The full-sample interval still resamples single filings.
+    r = evaluate(df, shuffles=50)
+    assert (r.lift_diff_ci_low, r.lift_diff_ci_high) == pytest.approx(
+        bootstrap_lift_diff_ci(ordered["materiality"], winsorize(ordered["abs_ar"])[0], rule_flag(ordered["items"])))
 
 
 def test_forward_rule_comparison_ignores_backfill_rows_and_their_order():
