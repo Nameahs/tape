@@ -276,10 +276,12 @@ def _event_ci(v: dict) -> str:
 DIRECTION_ORDER = ("good", "bad", "mixed", "neutral")
 
 
-def _by_direction_table(by_direction: dict | None, k: object = None) -> str:
+def _by_direction_table(by_direction: dict | None, k: object = None,
+                        title: str = "Does the direction call get the sign right?") -> str:
     """Signed move and hit rate by Jev's direction label. Absent from reports written before it existed. With `k`
     (the report's direction_ci_k) above 1 the hit-rate intervals are family-wise over that many differences, and
-    the columns say so; older reports and ones with a single difference keep the plain 90% headings."""
+    the columns say so; older reports and ones with a single difference keep the plain 90% headings. `title` heads
+    the table, so the forward block's copy can say whose filings it covers."""
     if not by_direction:
         return ""
     family = isinstance(k, int) and not isinstance(k, bool) and k > 1
@@ -297,7 +299,7 @@ def _by_direction_table(by_direction: dict | None, k: object = None) -> str:
         f'<td class="num">{_hit_diff_ci(v, "material_hit_diff_ci")}</td></tr>'
         for label, v in sorted(by_direction.items(), key=lambda kv: (order.get(kv[0], len(order)), kv[0]))
     )
-    return ('<h3>Does the direction call get the sign right?</h3>'
+    return (f'<h3>{escape(title)}</h3>'
             '<p class="muted">"All filings" is how many moved that way whatever their label: the bar a hit rate has '
             f'to clear. "Minus all, {ci}" is a bootstrap interval for the difference; a grey one spans 0, so the '
             'label shows no edge over a label-blind call. The score 3+ columns wait for 20 such filings per label.'
@@ -475,9 +477,13 @@ def _forward_section(report: dict) -> str:
     p_notes = (gap_note, rho_note)
     # The rule comparison is absent in reports written before it was computed over the forward rows.
     rule = _rule_paragraph(report, forward) if _is_number(forward.get("rule_flagged")) else ""
+    # The direction table too is absent in reports written before it was computed over the forward rows; a backfill
+    # hit rate can be Jev remembering which way the stock went, so this is the one a live brief's tone rests on.
+    direction = _by_direction_table(forward.get("by_direction"), forward.get("direction_ci_k"),
+                                    "Does the direction call get the sign right on live filings?")
     return (f"{head}{count}, so the move each is judged on was still to come when Jev scored it. "
             f'The cleaner test of the numbers above.</p><div class="tiles">'
-            f'{"".join(_headline_tiles(forward, p_notes, report))}</div>{rule}')
+            f'{"".join(_headline_tiles(forward, p_notes, report))}</div>{rule}{direction}')
 
 
 def _rule_paragraph(report: dict, m: dict) -> str:

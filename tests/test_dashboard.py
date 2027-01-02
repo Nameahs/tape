@@ -1024,6 +1024,36 @@ def test_build_leaves_out_the_forward_rule_comparison_in_older_reports(conn):
     assert "Item-code rule" not in html.split("<h3>Live forward period</h3>")[1]
 
 
+def test_build_shows_the_forward_direction_table(conn):
+    forward = {"n": 40, "gap_ratio": 1.4, "spearman": 0.1, "top10_days": 0, "by_direction": BY_DIRECTION,
+               "direction_ci_k": 3, "direction_ci_level": 1 - 0.10 / 3}
+    html = build(conn, {**REPORT, "forward_n": 40, "forward": forward}, NOW)
+    section = html.split("<h3>Live forward period</h3>")[1]
+    assert "<h3>Does the direction call get the sign right on live filings?</h3>" in section
+    assert "90% family-wise CI over 3" in section
+    bad_row = section[section.index("<td>bad</td>"):].split("</tr>")[0]
+    assert "-2.13%" in bad_row and "64%" in bad_row and "+5% to +29%" in bad_row
+
+
+@pytest.mark.parametrize("by_direction", [None, {}])
+def test_build_leaves_out_the_forward_direction_table_when_there_is_none(by_direction, conn):
+    forward = {"n": 40, "gap_ratio": 1.4, "spearman": 0.1, "top10_days": 0}
+    if by_direction is not None:
+        forward |= {"by_direction": by_direction, "direction_ci_k": 0, "direction_ci_level": None}
+    html = build(conn, {**REPORT, "forward_n": 40, "forward": forward}, NOW)
+    assert "on live filings" not in html
+
+
+def test_build_shows_a_real_reports_forward_direction_table(conn, tmp_path):
+    df = _frame(signal=2.0)
+    df["forward"] = [i < 200 for i in range(len(df))]
+    path = tmp_path / "eval.json"
+    path.write_text(evaluate(df, shuffles=50).to_json())
+    html = write(conn, tmp_path / "dash.html", path).read_text()
+    section = html.split("<h3>Live forward period</h3>")[1]
+    assert "on live filings" in section and "<td>good</td>" in section and "nan" not in html
+
+
 def _numeric_report_fields() -> set[str]:
     # Report's annotations are strings (from __future__ import annotations).
     return {f.name for f in dataclasses.fields(Report) if f.type in ("int", "float", int, float)}
