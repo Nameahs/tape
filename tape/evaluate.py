@@ -570,11 +570,36 @@ def _percentile_ci(values: np.ndarray, level: float) -> tuple[float, float]:
     return float(low), float(high)
 
 
+def _row_ranks(x: np.ndarray) -> np.ndarray:
+    """Average ranks (1-based) within each row of a 2-D array, NaN entries left NaN: `DataFrame(x).rank(axis=1)`
+    without pandas.
+
+    Each row is sorted once; a run of equal values shares the mean of the positions it covers, so tied scores get
+    average ranks as in `spearman`. NaNs sort last and never equal each other, so they don't shift the real
+    entries' ranks. The pandas row rank took most of a Spearman bootstrap's time on a year of filings.
+    """
+    x = np.asarray(x, dtype=float)
+    if x.size == 0:
+        return x.copy()
+    rows, n = x.shape
+    # Tied runs are averaged whatever order they come out in, so the faster unstable sort is enough.
+    order = np.argsort(x, axis=1)
+    ordered = np.take_along_axis(x, order, axis=1)
+    starts = np.ones((rows, n), dtype=bool)
+    starts[:, 1:] = ordered[:, 1:] != ordered[:, :-1]
+    group = np.cumsum(starts.ravel()) - 1
+    positions = np.tile(np.arange(1, n + 1, dtype=float), rows)
+    mean_position = np.bincount(group, weights=positions) / np.bincount(group)
+    ranks = np.empty_like(x)
+    np.put_along_axis(ranks, order, mean_position[group].reshape(rows, n), axis=1)
+    ranks[np.isnan(x)] = np.nan
+    return ranks
+
+
 def _row_spearman(x: np.ndarray, y: np.ndarray) -> np.ndarray:
     """Spearman of each row of `x` against the same row of `y` (ties get average ranks, as in `spearman`); NaN for
     a row where either side is constant."""
-    rx = pd.DataFrame(x).rank(axis=1).to_numpy(copy=True)
-    ry = pd.DataFrame(y).rank(axis=1).to_numpy(copy=True)
+    rx, ry = _row_ranks(x), _row_ranks(y)
     rx -= rx.mean(axis=1, keepdims=True)
     ry -= ry.mean(axis=1, keepdims=True)
     num = (rx * ry).sum(axis=1)
@@ -645,8 +670,7 @@ def _padded_gaps(s: np.ndarray, m: np.ndarray, lengths: np.ndarray) -> np.ndarra
 
 def _padded_spearman(x: np.ndarray, y: np.ndarray) -> np.ndarray:
     """`_row_spearman` over NaN-padded rows: each row's ranks and means use only its real entries."""
-    rx = pd.DataFrame(x).rank(axis=1).to_numpy(copy=True)
-    ry = pd.DataFrame(y).rank(axis=1).to_numpy(copy=True)
+    rx, ry = _row_ranks(x), _row_ranks(y)
     rx = np.nan_to_num(rx - np.nanmean(rx, axis=1, keepdims=True))
     ry = np.nan_to_num(ry - np.nanmean(ry, axis=1, keepdims=True))
     num = (rx * ry).sum(axis=1)
