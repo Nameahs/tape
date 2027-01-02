@@ -582,7 +582,8 @@ def _row_ranks(x: np.ndarray) -> np.ndarray:
     if x.size == 0:
         return x.copy()
     rows, n = x.shape
-    order = np.argsort(x, axis=1, kind="stable")
+    # Tied runs are averaged whatever order they come out in, so the faster unstable sort is enough.
+    order = np.argsort(x, axis=1)
     ordered = np.take_along_axis(x, order, axis=1)
     starts = np.ones((rows, n), dtype=bool)
     starts[:, 1:] = ordered[:, 1:] != ordered[:, :-1]

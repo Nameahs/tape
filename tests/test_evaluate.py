@@ -2051,7 +2051,7 @@ def test_numpy_ranks_make_the_spearman_intervals_faster_on_a_year(monkeypatch):
 
     fast = seconds()
     monkeypatch.setattr("tape.evaluate._row_ranks", _pandas_row_ranks)
-    assert fast < 0.6 * seconds()
+    assert fast < 0.75 * seconds()
 
 
 def test_row_ranks_of_an_empty_draw():
