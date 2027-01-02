@@ -301,6 +301,13 @@ _BUCKETS = REPORT["by_score"]
     ({**REPORT, "forward_n": 40, "forward": {"n": 40, "rule_flagged": "3"}}, "forward 'rule_flagged' not a number"),
     ({**REPORT, "forward_n": 40, "forward": {"n": 40, "day_shuffled_hit_rate_p": True}},
      "forward 'day_shuffled_hit_rate_p' not a number"),
+    ({**REPORT, "forward_n": 40, "forward": {"n": 40, "direction_ci_k": "2"}}, "forward 'direction_ci_k' not a number"),
+    ({**REPORT, "forward_n": 40, "forward": {"n": 40, "by_direction": [1]}}, "forward 'by_direction' not an object"),
+    ({**REPORT, "forward_n": 40, "forward": {"n": 40, "by_direction": {"good": {"n": 9}}}},
+     "forward direction 'good'"),
+    ({**REPORT, "forward_n": 40, "forward": {"n": 40, "by_direction": {"bad": {"n": 9, "mean_ar": -0.01,
+                                                                               "hit_rate": "60%"}}}},
+     "forward direction 'bad'"),
     ({**REPORT, "by_confidence": {"direction": {"median": 0.5, "low": {"n": 30, "hit_rate": "50%"},
                                                 "high": {"n": 30}}}}, "'low' half"),
 ])
@@ -1017,6 +1024,36 @@ def test_build_leaves_out_the_forward_rule_comparison_in_older_reports(conn):
     assert "Item-code rule" not in html.split("<h3>Live forward period</h3>")[1]
 
 
+def test_build_shows_the_forward_direction_table(conn):
+    forward = {"n": 40, "gap_ratio": 1.4, "spearman": 0.1, "top10_days": 0, "by_direction": BY_DIRECTION,
+               "direction_ci_k": 3, "direction_ci_level": 1 - 0.10 / 3}
+    html = build(conn, {**REPORT, "forward_n": 40, "forward": forward}, NOW)
+    section = html.split("<h3>Live forward period</h3>")[1]
+    assert "<h3>Does the direction call get the sign right on live filings?</h3>" in section
+    assert "90% family-wise CI over 3" in section
+    bad_row = section[section.index("<td>bad</td>"):].split("</tr>")[0]
+    assert "-2.13%" in bad_row and "64%" in bad_row and "+5% to +29%" in bad_row
+
+
+@pytest.mark.parametrize("by_direction", [None, {}])
+def test_build_leaves_out_the_forward_direction_table_when_there_is_none(by_direction, conn):
+    forward = {"n": 40, "gap_ratio": 1.4, "spearman": 0.1, "top10_days": 0}
+    if by_direction is not None:
+        forward |= {"by_direction": by_direction, "direction_ci_k": 0, "direction_ci_level": None}
+    html = build(conn, {**REPORT, "forward_n": 40, "forward": forward}, NOW)
+    assert "on live filings" not in html
+
+
+def test_build_shows_a_real_reports_forward_direction_table(conn, tmp_path):
+    df = _frame(signal=2.0)
+    df["forward"] = [i < 200 for i in range(len(df))]
+    path = tmp_path / "eval.json"
+    path.write_text(evaluate(df, shuffles=50).to_json())
+    html = write(conn, tmp_path / "dash.html", path).read_text()
+    section = html.split("<h3>Live forward period</h3>")[1]
+    assert "on live filings" in section and "<td>good</td>" in section and "nan" not in html
+
+
 def _numeric_report_fields() -> set[str]:
     # Report's annotations are strings (from __future__ import annotations).
     return {f.name for f in dataclasses.fields(Report) if f.type in ("int", "float", int, float)}
@@ -1041,8 +1078,11 @@ def test_every_forward_metric_the_evaluator_writes_is_validated():
     df["forward"] = [i % 4 != 0 for i in range(len(df))]
     forward = evaluate(df, shuffles=50).forward
     assert forward  # enough forward rows for the block, so the test sees every key it writes
-    missing = set(forward) - {"n"} - set(FORWARD_METRICS)
+    missing = set(forward) - {"n", "by_direction"} - set(FORWARD_METRICS)
     assert not missing, f"add to FORWARD_METRICS: {missing}"
+    # The nested direction table is checked entry by entry, against the same list as the full-sample one.
+    for label, v in forward["by_direction"].items():
+        assert not set(v) - {"n", "mean_ar"} - set(DIRECTION_METRICS), f"add to DIRECTION_METRICS ({label})"
 
 
 def test_every_nested_metric_the_evaluator_writes_is_validated():

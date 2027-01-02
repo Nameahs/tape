@@ -2580,3 +2580,81 @@ def test_forward_lines_skip_the_rule_comparison_in_older_reports():
     for key in ("rule_flagged", "rule_lift", "jev_lift_same_budget", "lift_diff_ci_low", "lift_diff_ci_high"):
         del r.forward[key]
     assert "Item-code rule" not in format_report(r).split("Live forward period")[1]
+
+
+def _signed_forward_frame() -> pd.DataFrame:
+    """_frame with signed moves: the 100 forward filings' good labels all rose and their bad ones all fell, while
+    backfill labels point either way at random."""
+    df = _frame(signal=2.0)
+    df["forward"] = np.arange(len(df)) < 100
+    rng = np.random.default_rng(3)
+    sign = np.where(rng.random(len(df)) < 0.5, 1.0, -1.0)
+    called = df["forward"] & df["direction"].isin(["good", "bad"])
+    sign[called.to_numpy()] = np.where(df.loc[called, "direction"] == "good", 1.0, -1.0)
+    df["abnormal_return"] = df["abs_ar"] * sign
+    return df
+
+
+def test_forward_block_reports_direction_hit_rates_over_forward_filings_only():
+    df = _signed_forward_frame()
+    r = evaluate(df, shuffles=50)
+    f = r.forward
+    fwd = df[df["forward"]]
+    assert f["by_direction"]["good"]["n"] == int((fwd["direction"] == "good").sum())
+    assert f["by_direction"]["good"]["hit_rate"] == 1.0 and f["by_direction"]["bad"]["hit_rate"] == 1.0
+    # The base rate is over forward filings, not the whole sample.
+    assert f["by_direction"]["good"]["base_rate"] == pytest.approx(float((fwd["abnormal_return"] > 0).mean()))
+    assert r.by_direction["good"]["hit_rate"] < 1.0  # the backfill's random labels pull the full sample down
+    # good and bad each get a difference; with under MIN_MATERIAL_HIT material forward filings per label no more.
+    material = fwd[fwd["materiality"] >= MATERIAL_SCORE]
+    extra = sum(int((material["direction"] == label).sum()) >= MIN_MATERIAL_HIT for label in ("good", "bad"))
+    assert f["direction_ci_k"] == 2 + extra
+    assert f["direction_ci_level"] == pytest.approx(1 - 0.10 / f["direction_ci_k"])
+    assert f["by_direction"]["good"]["hit_diff_ci_low"] > 0
+    data = _strict_loads(r.to_json())["forward"]["by_direction"]
+    assert data["mixed"]["hit_rate"] is None
+    forward = format_report(r).split("Live forward period")[1]
+    assert f"  By direction ({MIN_GROUP}+ filings" in forward
+    assert "    good: " in forward and "100% moved that way" in forward
+
+
+def test_forward_direction_table_is_empty_when_no_forward_label_reaches_min_group():
+    df = _signed_forward_frame()
+    # Five labels, MIN_GROUP - 1 forward filings each: enough forward filings for the block, no label for the table.
+    labels = ["good", "bad", "mixed", "neutral", "unclear"]
+    n = len(labels) * (MIN_GROUP - 1)
+    assert n >= MIN_OUTCOMES
+    df["forward"] = np.arange(len(df)) < n
+    df.loc[df.index[:n], "direction"] = [labels[i % len(labels)] for i in range(n)]
+    r = evaluate(df, shuffles=50)
+    assert r.forward["n"] == n
+    assert r.forward["by_direction"] == {}
+    assert r.forward["direction_ci_k"] == 0 and math.isnan(r.forward["direction_ci_level"])
+    assert "By direction" not in format_report(r).split("Live forward period")[1]
+
+
+def test_forward_direction_table_ignores_backfill_rows_and_their_order():
+    df = _signed_forward_frame()
+    # Keep every move under the cap whichever backfill rows are present, so the forward means are on one scale.
+    clipped = np.minimum(df["abs_ar"], 0.02)
+    df["abnormal_return"] = np.sign(df["abnormal_return"]) * clipped
+    df["abs_ar"] = clipped
+    df.loc[df.index[-5:], ["abs_ar", "abnormal_return"]] = 0.5
+    base = evaluate(df, shuffles=50).forward
+    other = _frame(signal=0.0, n=150, seed=9).assign(accession_no=lambda d: "b" + d["accession_no"], forward=False)
+    other["abnormal_return"] = -other["abs_ar"]
+    more = pd.concat([df, other], ignore_index=True).sample(frac=1.0, random_state=4)
+    after = evaluate(more, shuffles=50).forward
+    assert after["direction_ci_k"] == base["direction_ci_k"]
+    assert set(after["by_direction"]) == set(base["by_direction"])
+    for label, v in base["by_direction"].items():
+        for key, value in v.items():
+            assert after["by_direction"][label][key] == pytest.approx(value, nan_ok=True), (label, key)
+
+
+def test_forward_lines_skip_the_direction_table_in_older_reports():
+    r = evaluate(_signed_forward_frame(), shuffles=50)
+    for key in ("by_direction", "direction_ci_k", "direction_ci_level"):
+        del r.forward[key]
+    forward = format_report(r).split("Live forward period")[1]
+    assert "By direction" not in forward and "Item-code rule" in forward

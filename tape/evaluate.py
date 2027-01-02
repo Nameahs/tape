@@ -15,7 +15,7 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta
-from typing import Protocol
+from typing import Any, Protocol
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -469,9 +469,11 @@ class Report:
     # hit_rate_top10_daily, big_move_base_rate, top10_days, hit_rate_top10_diff_ci_low/high,
     # day_shuffled_hit_rate_p, and the rule comparison: rule_flagged, rule_lift, jev_lift_same_budget,
     # lift_diff_ci_low/high, random_lift_p, day_shuffled_lift_p) and is empty below MIN_OUTCOMES forward filings.
-    # The gap uses the full sample's cap, so it is on the same scale as gap_ratio.
+    # The gap uses the full sample's cap, so it is on the same scale as gap_ratio. It also holds by_direction over
+    # the forward filings (same entries as the top-level one, empty when no label has MIN_GROUP forward filings) with
+    # its own direction_ci_k and direction_ci_level, so the family is the forward labels that qualify.
     forward_n: int = 0
-    forward: dict[str, float] = field(default_factory=dict)
+    forward: dict[str, Any] = field(default_factory=dict)
     # One-sided permutation p-values for gap_ratio and spearman against the shuffled baseline (see
     # _permutation_p): the share of score shuffles that match or beat Jev. NaN when the metric or every shuffle is
     # undefined (and in reports written before they existed).
@@ -1030,7 +1032,7 @@ def evaluate(df: pd.DataFrame, shuffles: int = SHUFFLES, seed: int = 7) -> Repor
         direction_ci_k=direction_k,
         direction_ci_level=direction_level,
         forward_n=int(forward.sum()),
-        forward=_forward_block(df[forward], move, seed, shuffles),
+        forward=_forward_block(df[forward], move, seed, shuffles, cap),
         random_gap_p=_permutation_p(gap_ratio, rand_gaps),
         random_spearman_p=_permutation_p(rho, rand_rhos),
         day_shuffled_gap_p=_permutation_p(gap_ratio, day_gaps),
@@ -1123,7 +1125,8 @@ def _top10_shuffled_rates(scores: list[np.ndarray], movers: list[np.ndarray], sh
     return (hits / (DAILY_PICKS * len(scores))).tolist()
 
 
-def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int, shuffles: int = SHUFFLES) -> dict[str, float]:
+def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int, shuffles: int = SHUFFLES,
+                   cap: float = float("nan")) -> dict[str, Any]:
     """The headline metrics over the forward-period rows `fwd`, or {} below MIN_OUTCOMES of them.
 
     `move` is the full sample's capped |abnormal return|: recapping at the forward rows' own 99th percentile would
@@ -1137,6 +1140,10 @@ def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int, shuffles: int 
     below MIN_CI_DAYS. The rule comparison (rule_flagged, rule_lift, jev_lift_same_budget, lift_diff_ci_low/high) is
     recomputed over the forward rows alone, k being the rule's forward flags: if Jev's full-sample edge over the
     rule came from outcomes it saw in training, this is where it would disappear.
+    by_direction repeats the direction table over the forward rows, its mean clipped at the full sample's `cap` and
+    its base rates over forward filings only. The direction label is the output most exposed to memorized outcomes
+    (for a backfilled filing Jev may simply know whether the stock rose), so this is the hit rate a live brief's
+    tone can be judged by. Its family-wise level is set by the forward labels that qualify (direction_ci_k).
     """
     if len(fwd) < MIN_OUTCOMES:
         return {}
@@ -1148,6 +1155,8 @@ def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int, shuffles: int 
     k = int(rule["rule_flagged"])
     rand_gaps, rand_rhos, rand_lifts = _shuffled(score, capped, raw, shuffles, seed, k)
     day_gaps, day_rhos, day_lifts = _day_shuffled(score, capped, raw, fwd["event_day"], shuffles, seed, k)
+    by_direction, direction_k, direction_level = _by_direction(fwd["direction"], fwd["abnormal_return"], score,
+                                                               cap, seed)
     return {
         "n": int(len(fwd)),
         "gap_ratio": gap,
@@ -1165,6 +1174,9 @@ def _forward_block(fwd: pd.DataFrame, move: pd.Series, seed: int, shuffles: int 
         "random_lift_p": _permutation_p(rule["jev_lift_same_budget"], rand_lifts),
         "day_shuffled_lift_p": _permutation_p(rule["jev_lift_same_budget"], day_lifts),
         **_top10(fwd, seed, shuffles),
+        "by_direction": by_direction,
+        "direction_ci_k": direction_k,
+        "direction_ci_level": direction_level,
     }
 
 
@@ -1414,6 +1426,10 @@ def _forward_lines(r: Report) -> list[str]:
                      f"Jev top {k}: lift {fmt_metric(f.get('jev_lift_same_budget'), '.2f', 'x')}"
                      f"{_lift_p_text(r, f.get('random_lift_p'), f.get('day_shuffled_lift_p'))}; "
                      f"Jev minus rule: {_diff_ci_text(f.get('lift_diff_ci_low'), f.get('lift_diff_ci_high'), '+.2f')}")
+    # Absent in reports written before the forward direction table; indented under the forward title.
+    k = f.get("direction_ci_k")
+    lines += [f"  {line}" if line else line
+              for line in _by_direction_lines(f.get("by_direction") or {}, k if isinstance(k, int) else 0)[1:]]
     return lines
 
 
